@@ -11,7 +11,6 @@ import json
 import logging
 import sqlite3
 import threading
-import time
 import uuid
 from collections.abc import Generator
 from datetime import UTC, datetime
@@ -21,8 +20,6 @@ from typing import TYPE_CHECKING, Any
 logger = logging.getLogger("memorius.meta")
 
 local = threading.local()
-# Track last use time for idle connection cleanup
-_local_last_use = threading.local()
 
 
 def _close_thread_conn():
@@ -47,8 +44,6 @@ class SQLiteStore:
     if TYPE_CHECKING:
         from memorius.graph import GraphResult
 
-        def _cleanup_idle_connections(self) -> None: ...
-
     def __init__(self, path: Path):
         self._db_path = path / "memorius.db"
         self._lock = threading.Lock()
@@ -71,10 +66,6 @@ class SQLiteStore:
             # Set busy timeout to 5 seconds to help with lock contention
             conn.execute("PRAGMA busy_timeout=5000")  # 5 seconds in milliseconds
             conns[key] = conn
-        # Update last use time for idle connection tracking
-        if not hasattr(_local_last_use, 'last_use_times'):
-            _local_last_use.last_use_times = {}
-        _local_last_use.last_use_times[key] = time.time()
         return conn
 
     # ── Public query API ──
@@ -86,14 +77,6 @@ class SQLiteStore:
         caller can inspect ``lastrowid`` or ``rowcount`` if needed.
         """
         conn = self._conn()
-        # Periodically cleanup idle connections (every 100 executions)
-        if not hasattr(self, '_execution_counter'):
-            self._execution_counter = 0
-        self._execution_counter += 1
-        if self._execution_counter >= 100:
-            self._execution_counter = 0
-            self._cleanup_idle_connections()
-        
         with self._lock:
             cur = conn.execute(sql, params)
             conn.commit()
@@ -102,14 +85,6 @@ class SQLiteStore:
     def execute_many(self, sql: str, params_seq: list[tuple]) -> sqlite3.Cursor:
         """Execute a SQL statement against every parameter set and commit."""
         conn = self._conn()
-        # Periodically cleanup idle connections (every 100 executions)
-        if not hasattr(self, '_execution_counter'):
-            self._execution_counter = 0
-        self._execution_counter += 1
-        if self._execution_counter >= 100:
-            self._execution_counter = 0
-            self._cleanup_idle_connections()
-        
         with self._lock:
             cur = conn.executemany(sql, params_seq)
             conn.commit()
@@ -118,14 +93,6 @@ class SQLiteStore:
     def executescript(self, script: str) -> None:
         """Execute a multi-statement SQL script and commit."""
         conn = self._conn()
-        # Periodically cleanup idle connections (every 100 executions)
-        if not hasattr(self, '_execution_counter'):
-            self._execution_counter = 0
-        self._execution_counter += 1
-        if self._execution_counter >= 100:
-            self._execution_counter = 0
-            self._cleanup_idle_connections()
-        
         with self._lock:
             conn.executescript(script)
             conn.commit()
@@ -133,14 +100,6 @@ class SQLiteStore:
     def fetchone(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
         """Execute a SELECT and return a single row as a dict (or None)."""
         conn = self._conn()
-        # Periodically cleanup idle connections (every 100 executions)
-        if not hasattr(self, '_execution_counter'):
-            self._execution_counter = 0
-        self._execution_counter += 1
-        if self._execution_counter >= 100:
-            self._execution_counter = 0
-            self._cleanup_idle_connections()
-        
         with self._lock:
             row = conn.execute(sql, params).fetchone()
             return dict(row) if row else None
@@ -148,14 +107,6 @@ class SQLiteStore:
     def fetchall(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         """Execute a SELECT and return all rows as a list of dicts."""
         conn = self._conn()
-        # Periodically cleanup idle connections (every 100 executions)
-        if not hasattr(self, '_execution_counter'):
-            self._execution_counter = 0
-        self._execution_counter += 1
-        if self._execution_counter >= 100:
-            self._execution_counter = 0
-            self._cleanup_idle_connections()
-        
         with self._lock:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
@@ -175,14 +126,6 @@ class SQLiteStore:
                 # auto-committed unless an exception propagates
         """
         conn = self._conn()
-        # Periodically cleanup idle connections (every 100 executions)
-        if not hasattr(self, '_execution_counter'):
-            self._execution_counter = 0
-        self._execution_counter += 1
-        if self._execution_counter >= 100:
-            self._execution_counter = 0
-            self._cleanup_idle_connections()
-        
         with self._lock:
             try:
                 conn.execute("BEGIN")
@@ -191,14 +134,6 @@ class SQLiteStore:
             except Exception:  # transaction rollback-and-raise pattern
                 conn.rollback()
                 raise
-            finally:
-                # Periodically cleanup idle connections (every 100 executions)
-                if not hasattr(self, '_execution_counter'):
-                    self._execution_counter = 0
-                self._execution_counter += 1
-                if self._execution_counter >= 100:
-                    self._execution_counter = 0
-                    self._cleanup_idle_connections()
 
     # ── Migration helpers ──
 
