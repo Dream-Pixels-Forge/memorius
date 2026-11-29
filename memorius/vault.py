@@ -143,6 +143,17 @@ class VaultEngine:
     def meta(self) -> SQLiteStore:
         return self._meta
 
+    def stores(self) -> dict[str, tuple[SQLiteStore, VectorStore]]:
+        """Every (metadata, vector) store pair, keyed by its backup label.
+
+        Whole-vault operations must iterate this instead of using the
+        semantic-only ``meta``/``vector`` aliases.
+        """
+        return {
+            "semantic": (self._meta_semantic, self._vector_semantic),
+            "episodic": (self._meta_episodic, self._vector_episodic),
+        }
+
     # ── Private helpers ──
 
     def _get_store_module_for_memory(self, shelf: str, folder: str, note: str):

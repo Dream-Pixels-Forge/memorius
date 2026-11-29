@@ -64,7 +64,7 @@ class TestExportImportJSON:
         # Verify structure
         with open(export_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        assert data["schema_version"] == 1
+        assert data["schema_version"] == 2
         assert len(data["memories"]) == 2
         assert len(data["diaries"]) == 1
 

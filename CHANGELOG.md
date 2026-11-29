@@ -10,6 +10,16 @@
   cache as complete, so storing before the first search hid existing memories
   from search and `status`. Collections created by other processes are now
   found too.
+- **Backups include every memory.** JSON and Markdown exports left out the
+  episodic store (mined transcripts) and lost each memory's archived status.
+  Both formats now cover both stores, and JSON import restores memories,
+  hierarchy and graph edges to the store they came from.
+
+### Changed
+- **JSON backup format is now schema v2**, with `store` labels and `archived`
+  status. v1 backups still import, into the semantic store. Older Memorius
+  releases refuse v2 files. Re-export any backups made by older releases:
+  they don't contain mined memories.
 
 ## v0.9.11 (2026-11-26)
 
