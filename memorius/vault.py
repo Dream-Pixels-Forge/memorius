@@ -69,7 +69,12 @@ class VaultEngine:
             self._vector_semantic = SqliteVecStore(storage_path / "vectors", self._embed)
         else:
             self._vector_episodic = ChromaStore(storage_path / "vectors_episodic", self._embed, self._config)
-            self._vector_semantic = ChromaStore(storage_path / "vectors", self._embed, self._config)
+            # Only the semantic store's path predates the current collection
+            # names. The lambda defers to the metadata store created below.
+            self._vector_semantic = ChromaStore(
+                storage_path / "vectors", self._embed, self._config,
+                tracked_ids=lambda ids: set(self._meta_semantic.get_memory_meta_batch(ids)),
+            )
 
         # Separate metadata stores (legacy path for semantic →
         # <storage>/memorius.db, same as the pre-split single store)
