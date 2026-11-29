@@ -229,19 +229,15 @@ class ChromaStore(VectorStore):
 
     def _resolve_collections(self, vault: str | None, shelf: str | None) -> list[str]:
         """Resolve collections to search based on filters."""
-        if not self._collections:
-            self._load_all_collections()
-
         if vault and shelf:
-            name = self._collection_name(vault, shelf)
-            if name in self._collections:
-                return [name]
-            try:
-                client = self._lazy_client()
-                client.get_collection(name)
-                return [name]
-            except Exception:  # best-effort: collection not found in ChromaDB  # noqa: BLE001
+            if self._collection(vault, shelf, create=False) is None:
                 return []
+            return [self._collection_name(vault, shelf)]
+
+        # The cache also holds collections opened one at a time (e.g. by
+        # add()), so a non-empty cache is not a complete one. Always list:
+        # another process may have created collections too.
+        self._load_all_collections()
         if vault:
             prefix = f"v{len(vault):03d}_{vault}_s"
             return [n for n in self._collections if n.startswith(prefix)]

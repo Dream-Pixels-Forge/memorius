@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Long sessions no longer crash.** `SQLiteStore` called a cleanup method that
+  was never implemented on every 100th statement, which broke search on both
+  storage backends. The unused idle-connection tracking is removed.
+- **Search sees every collection.** `ChromaStore` treated a partially filled
+  cache as complete, so storing before the first search hid existing memories
+  from search and `status`. Collections created by other processes are now
+  found too.
+
 ## v0.9.11 (2026-11-26)
 
 ### Fixed
