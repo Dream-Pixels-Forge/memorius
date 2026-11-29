@@ -174,7 +174,8 @@ memorius doctor                             # health checks
 memorius consolidate --dry-run [--threshold 0.80] [--vault V]   # then rerun without --dry-run
 memorius prune --dry-run [--threshold 0.1]                       # soft-archives decayed memories
 memorius prune --delete --confirm                                # hard delete — explicit user request only
-memorius repair --dry-run [--reindex] [--vault V]                # fix vector/metadata drift
+memorius repair --dry-run [--reindex] [--vault V]                # review vector/metadata drift
+memorius repair --remove-orphans [--vault V]                     # permanent delete — explicit user request only
 memorius delete <memory_id> --dry-run       # then: memorius delete <memory_id> --yes
 memorius export ./backup.json [--format json|markdown]           # do this before bulk destructive ops
 memorius import ./backup.json [--replace]

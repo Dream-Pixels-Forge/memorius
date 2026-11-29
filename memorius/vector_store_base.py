@@ -40,6 +40,15 @@ class VectorStore(ABC):
         """List all vault/shelf combos with counts."""
         ...
 
+    def list_record_places(self) -> dict[str, list[tuple[str, str]]]:
+        """Map each stored memory ID to the (vault, shelf) pairs holding it.
+
+        Used by repair. Passing a pair to ``delete`` must remove exactly that
+        copy. Must raise, not skip, on unreadable data: a partial listing
+        would make healthy memories look missing.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support repair")
+
     @abstractmethod
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""

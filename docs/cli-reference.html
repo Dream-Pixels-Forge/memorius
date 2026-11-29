@@ -84,7 +84,7 @@
           <div class="cli-card">
             <h4>Health &amp; integrity</h4>
             <div class="row"><span class="cmd">memorius doctor</span><span class="desc">Run 6 health checks (config, storage, model, drift, name length, graph)</span></div>
-            <div class="row"><span class="cmd">memorius repair</span><span class="desc">Reconcile vector store ↔ metadata table; remove orphans, optionally re-embed</span>
+            <div class="row"><span class="cmd">memorius repair</span><span class="desc">Report vector ↔ metadata drift; optionally re-embed or remove orphans</span>
               <span class="flags">--vault · --reindex · --dry-run · --json</span></div>
             <div class="row"><span class="cmd">memorius stats</span><span class="desc">Vault + memory + graph + doctor summary</span>
               <span class="flags">--json</span></div>
@@ -92,7 +92,7 @@
         </div>
         <div class="callout">
           <div class="co-title">repair — new in v0.8.6</div>
-          <code>memorius repair</code> fixes vector/meta drift: it removes Chroma vectors that no longer have a metadata row (orphans) and, with <code>--reindex</code>, re-embeds metadata rows missing a vector. <code>memorius doctor</code> points you here when it detects drift. See <a href="consolidation.html#repair">Memory Engine → repair</a>.
+          <code>memorius repair</code> reports vector/meta drift. <code>--reindex</code> re-embeds metadata rows missing a vector, and <code>--remove-orphans</code> permanently deletes vectors with no metadata row. <code>memorius doctor</code> points you here when it detects drift. See <a href="consolidation.html#repair">Memory Engine → repair</a>.
         </div>
       </section>
 

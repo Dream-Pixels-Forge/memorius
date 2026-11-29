@@ -274,6 +274,19 @@ class ChromaStore(VectorStore):
             result.append({"vault": vault, "shelf": shelf, "count": count})
         return result
 
+    def list_record_places(self) -> dict[str, list[tuple[str, str]]]:
+        """See base class. Legacy-named collections (no ``memorius_vault``)
+        are excluded: they may be a user's only copy of old memories."""
+        places: dict[str, list[tuple[str, str]]] = {}
+        for col in self._lazy_client().list_collections():
+            meta = col.metadata or {}
+            if "memorius_vault" not in meta or "memorius_shelf" not in meta:
+                continue
+            place = (cast(str, meta["memorius_vault"]), cast(str, meta["memorius_shelf"]))
+            for mid in col.get(include=[])["ids"]:
+                places.setdefault(mid, []).append(place)
+        return places
+
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""
         total = 0

@@ -701,136 +701,110 @@ class VaultEngine:
         return result
 
     def repair(self, vault: str | None = None, reindex: bool = False,
-               dry_run: bool = False) -> dict[str, Any]:
-        """Reconcile the vector store with the authoritative metadata store.
+               dry_run: bool = False, remove_orphans: bool = False) -> dict[str, Any]:
+        """Reconcile both vector stores with their metadata stores.
 
-        Drift between the two stores has two shapes:
+        Drift has two shapes:
 
-        * **Orphaned vectors** — a Chroma record with no matching
-          ``memory_meta`` row. These inflate vector counts and can surface in
-          search even though the memory is gone.
-        * **Missing vectors** — a ``memory_meta`` row whose embedding is
-          absent from Chroma, so the memory is invisible to search.
-
-        This method:
-        - always detects orphaned vectors and removes them (unless
-          ``dry_run=True``);
-        - when ``reindex=True``, re-embeds the content of every metadata row
-          whose vector is missing;
-        - returns a structured report.
-
-        The metadata store is treated as the source of truth: orphaned
-        vectors are dropped and missing vectors are restored from metadata.
-        This is the inverse of a store rebuild — it only fixes *drift*, not
-        wholesale reindexing of healthy data.
+        * **Orphaned vectors** have no ``memory_meta`` row. They are only
+          reported by default: they may be valid memories from before
+          metadata tracking (pre-v0.2). ``remove_orphans=True`` deletes them.
+        * **Missing vectors** are ``memory_meta`` rows absent from the vector
+          store, so search can't find them. ``reindex=True`` re-embeds them
+          with their metadata.
 
         Args:
-            vault: restrict the reconciliation to a single vault.
-            reindex: re-embed content for metadata rows missing a vector.
-            dry_run: report what would change without mutating the vector store.
+            vault: only report on and change this vault.
+            reindex: re-embed metadata rows missing a vector.
+            dry_run: report without changing anything.
+            remove_orphans: permanently delete orphaned vectors.
 
         Returns:
             dict with keys: orphans_found, orphans_removed, missing_found,
             missing_reindexed, in_sync, dry_run, meta_count, vector_count,
-            orphans (list of {id, vault, shelf}).
+            orphans (list of {id, vault, shelf, store}). Counts cover both
+            stores, limited to ``vault`` when given.
         """
-        from memorius.models import Memory
+        # Read every vector listing BEFORE any metadata: store() writes the
+        # vector first, so the reverse order would make new memories look
+        # orphaned. Metadata is read for all vaults, because an ID tracked
+        # anywhere is never an orphan; ``vault`` only narrows the results.
+        places = {
+            name: vector.list_record_places()
+            for name, (_, vector) in self.stores().items()
+        }
+        rows = {
+            name: {row["id"]: row for row in meta.list_memory_meta()}
+            for name, (meta, _) in self.stores().items()
+        }
+        tracked = {mid for store_rows in rows.values() for mid in store_rows}
 
-        meta_rows = self._meta.list_memory_meta(vault=vault)
-        meta_by_id = {row["id"]: row for row in meta_rows}
-
-        # Enumerate all vector IDs across Chroma collections.
-        client = self._vector._lazy_client()  # pyright: ignore[reportAttributeAccessIssue]
-        all_vector_ids: list[str] = []
-        for col in client.list_collections():
-            try:
-                ids = col.get(include=[])["ids"] or []
-            except Exception:  # best-effort: unreadable collection — skip  # noqa: BLE001
-                logger.debug("repair: could not read collection %s", col.name)
-                ids = []
-            all_vector_ids.extend(ids)
-
-        orphan_ids = sorted({vid for vid in all_vector_ids if vid not in meta_by_id})
-        missing_ids = sorted({mid for mid in meta_by_id
-                              if mid not in set(all_vector_ids)})
+        orphans: list[dict[str, str]] = []
+        missing: list[tuple[str, dict[str, Any]]] = []
+        meta_count = vector_count = 0
+        for name in self.stores():
+            for mid, mid_places in sorted(places[name].items()):
+                for v, s in mid_places:
+                    if vault is not None and v != vault:
+                        continue
+                    vector_count += 1
+                    if mid not in tracked:
+                        orphans.append({"id": mid, "vault": v, "shelf": s, "store": name})
+            for mid, row in rows[name].items():
+                if vault is not None and row["vault"] != vault:
+                    continue
+                meta_count += 1
+                if mid not in places[name]:
+                    missing.append((name, row))
 
         orphans_removed = 0
-        orphan_set = set(orphan_ids)
-        if orphan_ids and not dry_run:
-            # Delete orphans per-collection so each delete targets the right
-            # ChromaDB collection (delete is scoped to the collection's rows).
-            for col in self._vector._lazy_client().list_collections():  # pyright: ignore[reportAttributeAccessIssue]
-                try:
-                    col_ids = col.get(include=[])["ids"] or []
-                except Exception:  # best-effort: unreadable collection — skip  # noqa: BLE001, S112
+        if remove_orphans and not dry_run:
+            for orphan in orphans:
+                # Re-check: store() may have finished since the listing.
+                if any(meta.get_memory_meta(orphan["id"]) is not None
+                       for meta, _ in self.stores().values()):
                     continue
-                col_orphans = [vid for vid in col_ids if vid in orphan_set]
-                if col_orphans:
-                    col.delete(ids=col_orphans)
-                    orphans_removed += len(col_orphans)
+                self.stores()[orphan["store"]][1].delete(
+                    orphan["id"], orphan["vault"], orphan["shelf"])
+                orphans_removed += 1
 
         missing_reindexed = 0
-        if reindex and missing_ids and not dry_run:
-            # Re-embed content and upsert into the vector store.
-            for mid in missing_ids:
-                row = meta_by_id[mid]
-                content = row.get("content") or ""
-                if not content:
+        if reindex and not dry_run:
+            for name, row in missing:
+                if not row["content"]:
                     continue
-                memory = Memory(
-                    id=mid,
-                    vault=row.get("vault", "main"),
-                    shelf=row.get("shelf", "default"),
-                    folder=row.get("folder", "default"),
-                    note=row.get("note", "default"),
-                    content=content,
-                    metadata=json.loads(row["metadata"] or "{}") if row.get("metadata") else {},
-                    created_at=row.get("created_at", ""),
-                    updated_at=row.get("updated_at", ""),
-                    vector=None,
-                )
                 try:
-                    self._vector.add(memory)
+                    self.stores()[name][1].add(Memory(
+                        id=row["id"],
+                        vault=row["vault"],
+                        shelf=row["shelf"],
+                        folder=row["folder"],
+                        note=row["note"],
+                        content=row["content"],
+                        # Unreadable metadata must fail here, not become {}.
+                        metadata=json.loads(row["metadata"] or "{}"),
+                        created_at=row["created_at"],
+                        updated_at=row["updated_at"],
+                        vector=None,
+                    ))
                     missing_reindexed += 1
-                except Exception:  # best-effort: reindex failure is logged, not fatal  # noqa: BLE001
-                    logger.warning("repair: reindex failed for %s", mid)
-
-        # Re-count after mutations to report the resulting state.
-        meta_count = len(meta_by_id)
-        if not dry_run:
-            client = self._vector._lazy_client()  # pyright: ignore[reportAttributeAccessIssue]
-            vector_count = 0
-            for col in client.list_collections():
-                try:
-                    vector_count += col.count()
-                except Exception:  # noqa: BLE001, S110
-                    pass
-        else:
-            vector_count = len(all_vector_ids)
-
-        # After a non-dry-run repair, the store is in sync iff no orphans
-        # remain AND no missing vectors were left behind (reindex was on).
-        if dry_run:
-            in_sync = False
-        else:
-            unresolved_orphans = len(orphan_ids) - orphans_removed
-            unresolved_missing = (len(missing_ids) - missing_reindexed) if reindex else len(missing_ids)
-            in_sync = unresolved_orphans == 0 and unresolved_missing == 0
+                except Exception as exc:  # one bad row must not block the rest  # noqa: BLE001
+                    logger.warning("repair: reindex failed for %s: %s", row["id"], exc)
 
         return {
-            "orphans_found": len(orphan_ids),
+            "orphans_found": len(orphans),
             "orphans_removed": orphans_removed,
-            "missing_found": len(missing_ids),
+            "missing_found": len(missing),
             "missing_reindexed": missing_reindexed,
-            "in_sync": in_sync,
+            "in_sync": (
+                not dry_run
+                and orphans_removed == len(orphans)
+                and missing_reindexed == len(missing)
+            ),
             "dry_run": dry_run,
             "meta_count": meta_count,
-            "vector_count": vector_count,
-            "orphans": [
-                {"id": oid, "vault": meta_by_id.get(oid, {}).get("vault", "?"),
-                 "shelf": meta_by_id.get(oid, {}).get("shelf", "?")}
-                for oid in orphan_ids
-            ],
+            "vector_count": vector_count - orphans_removed + missing_reindexed,
+            "orphans": orphans,
         }
 
     # ── Learning methods (v0.8.2) ──

@@ -151,10 +151,11 @@ memorius factcheck "..." --web                        # cross-check a claim</cod
 
       <section class="docs-section" id="repair">
         <h2><code>memorius repair</code> — fix vector/meta drift</h2>
-        <p class="sub"><em>New in v0.8.6.</em> Reconciles the Chroma vector store with the authoritative <code>memory_meta</code> table. Remove orphaned vectors, optionally re-embed missing ones.</p>
+        <p class="sub"><em>New in v0.8.6.</em> Compares both vector stores with their <code>memory_meta</code> tables. By default it only reports drift; changes are opt-in. Orphaned vectors may be valid memories from very old versions, so review them and back up the storage directory before removing any.</p>
 <pre><code>memorius repair --dry-run          # preview what would change
-memorius repair                    # remove orphaned vectors
-memorius repair --reindex          # also re-embed metadata rows missing a vector
+memorius repair                    # report drift
+memorius repair --reindex          # re-embed metadata rows missing a vector
+memorius repair --remove-orphans   # permanently delete vectors with no metadata row
 memorius repair --vault main       # scope to a single vault
 memorius repair --json             # machine-readable report</code></pre>
         <div class="callout">

@@ -287,11 +287,15 @@ def _main():
 
     repair_p = subparsers.add_parser(
         "repair",
-        help="Reconcile vector store with metadata store — remove orphaned vectors, optionally re-embed missing ones",
+        help="Report vector/metadata drift — optionally re-embed missing vectors or remove orphaned ones",
     )
     repair_p.add_argument("--vault", default=None, help="Restrict the repair to a single vault")
     repair_p.add_argument("--reindex", action="store_true",
                           help="Re-embed content for metadata rows whose vector is missing")
+    repair_p.add_argument("--remove-orphans", action="store_true",
+                          help="Permanently delete vectors with no metadata row. These may be "
+                               "valid memories from very old versions: review with "
+                               "--dry-run --json and back up the storage directory first")
     repair_p.add_argument("--dry-run", action="store_true",
                           help="Preview changes without touching the vector store")
     repair_p.add_argument("--json", dest="output_json", action="store_true",
@@ -1506,6 +1510,7 @@ def cmd_repair(engine, args, config):
         vault=args.vault,
         reindex=args.reindex,
         dry_run=args.dry_run,
+        remove_orphans=args.remove_orphans,
     )
 
     if getattr(args, "output_json", False):
@@ -1521,13 +1526,16 @@ def cmd_repair(engine, args, config):
     print(f"  missing reindexed: {result['missing_reindexed']}")
 
     if result["dry_run"]:
-        print("\nDry run — no changes were made. Re-run without --dry-run to apply.")
-        if result["orphans_found"] or result["missing_found"]:
-            print("Tip: run `memorius repair` (without --dry-run) to apply the fix.")
+        print("\nDry run — no changes were made.")
     elif result["in_sync"]:
         print("\nIn sync — no drift detected.")
     else:
-        print(f"\nIn sync: {result['in_sync']}. Run `memorius doctor` to re-check.")
+        print("\nNot in sync.")
+    if result["missing_found"] > result["missing_reindexed"]:
+        print("Missing vectors: use --reindex to re-embed them.")
+    if result["orphans_found"] > result["orphans_removed"]:
+        print("Orphaned vectors may be valid old memories. Review them with "
+              "--dry-run --json and back up before using --remove-orphans.")
 
 
 def cmd_list(engine, args, config):

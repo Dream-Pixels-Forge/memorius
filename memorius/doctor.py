@@ -89,7 +89,7 @@ def run_checks(engine=None) -> dict[str, Any]:
             else:
                 _add("vector_count_match", "warn",
                      f"Drift detected: memory_meta={meta_count}, vectors={vector_count} — "
-                     f"run `memorius repair` (or `memorius repair --dry-run`) to reconcile.")
+                     f"run `memorius repair --dry-run` to review it.")
         except Exception as exc:  # best-effort: drift check may fail if ChromaDB is unhealthy — report, don't halt  # noqa: BLE001
             _add("vector_count_match", "fail", str(exc))
 

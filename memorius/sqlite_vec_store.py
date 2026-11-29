@@ -291,6 +291,13 @@ class SqliteVecStore(VectorStore):
         ).fetchall()
         return [{"vault": r["vault"], "shelf": r["shelf"], "count": r["cnt"]} for r in rows]
 
+    def list_record_places(self) -> dict[str, list[tuple[str, str]]]:
+        """See base class. Rows without a vector count as missing."""
+        rows = self._lazy_conn().execute(
+            "SELECT id, vault, shelf FROM memories WHERE vector IS NOT NULL"
+        ).fetchall()
+        return {row["id"]: [(row["vault"], row["shelf"])] for row in rows}
+
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""
         conn = self._lazy_conn()
