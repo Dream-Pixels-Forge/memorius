@@ -69,12 +69,7 @@ class VaultEngine:
             self._vector_semantic = SqliteVecStore(storage_path / "vectors", self._embed)
         else:
             self._vector_episodic = ChromaStore(storage_path / "vectors_episodic", self._embed, self._config)
-            # Only the semantic store's path predates the current collection
-            # names. The lambda defers to the metadata store created below.
-            self._vector_semantic = ChromaStore(
-                storage_path / "vectors", self._embed, self._config,
-                tracked_ids=lambda ids: set(self._meta_semantic.get_memory_meta_batch(ids)),
-            )
+            self._vector_semantic = ChromaStore(storage_path / "vectors", self._embed, self._config)
 
         # Separate metadata stores (legacy path for semantic →
         # <storage>/memorius.db, same as the pre-split single store)
@@ -745,8 +740,9 @@ class VaultEngine:
         meta_by_id = {row["id"]: row for row in meta_rows}
 
         # Enumerate all vector IDs across Chroma collections.
+        client = self._vector._lazy_client()  # pyright: ignore[reportAttributeAccessIssue]
         all_vector_ids: list[str] = []
-        for col in self._vector.managed_collections():  # pyright: ignore[reportAttributeAccessIssue]
+        for col in client.list_collections():
             try:
                 ids = col.get(include=[])["ids"] or []
             except Exception:  # best-effort: unreadable collection — skip  # noqa: BLE001
@@ -763,7 +759,7 @@ class VaultEngine:
         if orphan_ids and not dry_run:
             # Delete orphans per-collection so each delete targets the right
             # ChromaDB collection (delete is scoped to the collection's rows).
-            for col in self._vector.managed_collections():  # pyright: ignore[reportAttributeAccessIssue]
+            for col in self._vector._lazy_client().list_collections():  # pyright: ignore[reportAttributeAccessIssue]
                 try:
                     col_ids = col.get(include=[])["ids"] or []
                 except Exception:  # best-effort: unreadable collection — skip  # noqa: BLE001, S112
@@ -802,8 +798,9 @@ class VaultEngine:
         # Re-count after mutations to report the resulting state.
         meta_count = len(meta_by_id)
         if not dry_run:
+            client = self._vector._lazy_client()  # pyright: ignore[reportAttributeAccessIssue]
             vector_count = 0
-            for col in self._vector.managed_collections():  # pyright: ignore[reportAttributeAccessIssue]
+            for col in client.list_collections():
                 try:
                     vector_count += col.count()
                 except Exception:  # noqa: BLE001, S110

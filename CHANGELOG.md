@@ -14,22 +14,12 @@
   episodic store (mined transcripts) and lost each memory's archived status.
   Both formats now cover both stores, and JSON import restores memories,
   hierarchy and graph edges to the store they came from.
-- **Upgrades no longer hide old memories.** Migrating Chroma
-  collections with old-style names failed after creating the new, empty collection, and later
-  starts then skipped it. Migration now copies in batches, confirms every
-  record, resumes after a failure, and recovers affected vaults without
-  overwriting newer records or restoring deleted ones. Collections shared by
-  several vaults are split correctly, and failures are logged as warnings.
-- **Repair and doctor ignore legacy originals**, so repair can't delete them.
 
 ### Changed
 - **JSON backup format is now schema v2**, with `store` labels and `archived`
   status. v1 backups still import, into the semantic store. Older Memorius
   releases refuse v2 files. Re-export any backups made by older releases:
   they don't contain mined memories.
-- **Migrated legacy collections are kept on disk** for recovery, hidden from
-  search and counts. They use extra space and still contain the text of
-  memories you delete after migration.
 
 ## v0.9.11 (2026-11-26)
 
