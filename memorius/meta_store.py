@@ -847,7 +847,7 @@ class SQLiteStore:
         """Export all memory metadata for backup."""
         return self.fetchall(
             "SELECT id, vault, shelf, folder, note, content, metadata, "
-            "access_count, last_accessed, created_at, updated_at FROM memory_meta"
+            "access_count, last_accessed, archived, created_at, updated_at FROM memory_meta"
         )
 
     def export_diaries(self) -> list[dict[str, Any]]:
@@ -894,7 +894,12 @@ class SQLiteStore:
             )
 
     def import_memory_meta(self, memory_data: dict[str, Any], *, merge: bool = True) -> bool:
-        """Import a single memory metadata row. Returns True if imported."""
+        """Import a single memory metadata row. Returns True if imported.
+
+        Schema v1 rows have no ``archived`` field: new rows are then active,
+        and replaced rows keep their current flag.
+        """
+        archived = memory_data.get("archived")
         mid = memory_data["id"]
         now = datetime.now(UTC).isoformat()
         existing = self.fetchone("SELECT id FROM memory_meta WHERE id = ?", (mid,))
@@ -903,24 +908,24 @@ class SQLiteStore:
                 self.execute(
                     "UPDATE memory_meta SET vault=?, shelf=?, folder=?, note=?, "
                     "content=?, metadata=?, access_count=?, last_accessed=?, "
-                    "created_at=?, updated_at=? WHERE id=?",
+                    "created_at=?, updated_at=?, archived=COALESCE(?, archived) WHERE id=?",
                     (memory_data["vault"], memory_data["shelf"], memory_data["folder"],
                      memory_data["note"], memory_data["content"],
                      memory_data.get("metadata", "{}"), memory_data.get("access_count", 0),
                      memory_data.get("last_accessed"), memory_data.get("created_at", now),
-                     memory_data.get("updated_at", now), mid),
+                     memory_data.get("updated_at", now), archived, mid),
                 )
                 return True
             return False
         self.execute(
             "INSERT INTO memory_meta (id, vault, shelf, folder, note, content, "
-            "metadata, access_count, last_accessed, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "metadata, access_count, last_accessed, created_at, updated_at, archived) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0))",
             (mid, memory_data["vault"], memory_data["shelf"], memory_data["folder"],
              memory_data["note"], memory_data["content"],
              memory_data.get("metadata", "{}"), memory_data.get("access_count", 0),
              memory_data.get("last_accessed"), memory_data.get("created_at", now),
-             memory_data.get("updated_at", now)),
+             memory_data.get("updated_at", now), archived),
         )
         return True
 
