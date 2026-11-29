@@ -20,6 +20,10 @@ from memorius.vector_store_base import StoredRecord, VectorStore
 logger = logging.getLogger("memorius.vector")
 
 
+# Chroma binds one SQL variable per record when it reads metadata, and SQLite
+# allows 32,766, so larger collections must be read in pages.
+_LIST_PAGE_SIZE = 5000
+
 _ALLOWED_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 
 
@@ -300,9 +304,18 @@ class ChromaStore(VectorStore):
             label = col.metadata or {}
             if "memorius_vault" not in label or "memorius_shelf" not in label:
                 continue
-            res = col.get(include=["metadatas"])
-            for mid, meta in zip(res["ids"], res["metadatas"] or [], strict=True):
-                own = cast(dict[str, Any], meta or {})
+            # IDs come from a single read, so writes between pages can't make
+            # a healthy record look missing. A record whose details are gone
+            # by its page gets none, so it can't be deleted as an orphan.
+            ids = col.get(include=[])["ids"]
+            details: dict[str, Any] = {}
+            for start in range(0, len(ids), _LIST_PAGE_SIZE):
+                res = col.get(
+                    ids=ids[start:start + _LIST_PAGE_SIZE], include=["metadatas"],
+                )
+                details.update(zip(res["ids"], res["metadatas"] or [], strict=True))
+            for mid in ids:
+                own = cast(dict[str, Any], details.get(mid) or {})
                 records.append(StoredRecord(
                     mid,
                     cast(str, label["memorius_vault"]),

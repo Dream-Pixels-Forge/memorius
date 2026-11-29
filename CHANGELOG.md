@@ -23,6 +23,8 @@
   Records that don't match their collection's vault and shelf are listed as
   conflicts when you repair all vaults. A memory stored in the wrong
   collection now counts as missing, and `--reindex` adds it to the right one.
+  sqlite-vec holds one row per ID, so there `--reindex` logs a warning and
+  leaves the misplaced row unchanged.
 - **Repair covers both stores and both backends.** It skipped mined memories,
   lost metadata with `--reindex` and crashed on sqlite-vec. It also ignores
   old-style collections, which may be the only copy of old memories.

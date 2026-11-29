@@ -302,6 +302,13 @@ class SqliteVecStore(VectorStore):
             for r in rows
         ]
 
+    def add_would_replace_elsewhere(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """See base class. Includes rows without a vector: they hold text."""
+        row = self._lazy_conn().execute(
+            "SELECT vault, shelf FROM memories WHERE id = ?", (memory_id,)
+        ).fetchone()
+        return row is not None and (row["vault"], row["shelf"]) != (vault, shelf)
+
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""
         conn = self._lazy_conn()

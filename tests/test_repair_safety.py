@@ -324,3 +324,106 @@ def test_cli_passes_remove_orphans(capsys, flag):
                                  remove_orphans=flag, output_json=True), {})
     assert engine.repair.call_args.kwargs["remove_orphans"] is flag
     assert json.loads(capsys.readouterr().out) == {"orphans_found": 0}
+
+
+# ── Large collections and misplaced rows ────────────────────────────────────
+
+
+def test_repair_works_above_sqlite_variable_limit(chroma):
+    """Reading all metadata in one call fails above 32,766 records."""
+    total = 32_800
+    ids = [f"id-{i}" for i in range(total)]
+    col = chroma._vector_semantic._collection("big", "s")
+    for start in range(0, total, 5000):
+        batch = ids[start:start + 5000]
+        col.add(ids=batch, embeddings=[[1.0] * 32] * len(batch),
+                metadatas=[{"vault": "big", "shelf": "s"}] * len(batch))
+    mem = chroma.store("small", vault="small")
+    chroma._vector_semantic.delete(mem.id, mem.vault, mem.shelf)
+
+    assert chroma.repair(vault="small", reindex=True)["in_sync"] is True
+    report = chroma.repair()
+    assert (report["orphans_found"], report["vector_count"]) == (total, total + 1)
+    assert {o["id"] for o in report["orphans"]} == set(ids)
+
+
+def test_error_on_a_later_page_stops_repair_before_changes(chroma, monkeypatch):
+    from chromadb.api.models.Collection import Collection
+
+    from memorius import vector_store
+
+    for i in range(3):
+        _put(chroma, ("a", "s"), ("a", "s"), f"orphan {i}")
+    monkeypatch.setattr(vector_store, "_LIST_PAGE_SIZE", 2)
+    real, pages = Collection.get, []
+
+    def flaky(self, *args, **kwargs):
+        if kwargs.get("include") == ["metadatas"]:
+            pages.append(1)
+            if len(pages) == 2:
+                raise RuntimeError("unreadable page")
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Collection, "get", flaky)
+        with pytest.raises(RuntimeError, match="unreadable page"):
+            chroma.repair(remove_orphans=True, reindex=True)
+    assert len(_ids(chroma, ("a", "s"))) == 3
+
+
+def test_record_whose_details_vanish_mid_listing_is_never_deleted(chroma, monkeypatch):
+    from chromadb.api.models.Collection import Collection
+
+    mid = _put(chroma, ("a", "s"), ("a", "s"), "x")
+    real = Collection.get
+
+    def no_details(self, *args, **kwargs):
+        if kwargs.get("include") == ["metadatas"]:
+            return {"ids": [], "metadatas": []}
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Collection, "get", no_details)
+        report = chroma.repair(remove_orphans=True)
+    assert (report["orphans_found"], report["conflicts_found"]) == (0, 1)
+    assert _ids(chroma, ("a", "s")) == {mid}
+
+
+@pytest.mark.parametrize("place", [("y", "default"), ("x", "other")])
+@pytest.mark.parametrize("has_vector", [True, False])
+def test_sqlite_reindex_never_replaces_a_row_stored_elsewhere(
+    tmp_path, monkeypatch, caplog, place, has_vector,
+):
+    monkeypatch.setattr(
+        EmbeddingFactory, "create", staticmethod(lambda config: _FakeEmbeddings())
+    )
+    eng = VaultEngine({"storage": {"path": str(tmp_path), "type": "sqlite-vec"}})
+    mem = eng.store("tracked text", vault="x")
+    conn = eng._vector_semantic._lazy_conn()
+    conn.execute("UPDATE memories SET vault = ?, shelf = ?, content = 'only copy'", place)
+    if not has_vector:
+        conn.execute("UPDATE memories SET vector = NULL")
+    conn.commit()
+    before = [tuple(r) for r in conn.execute("SELECT * FROM memories")]
+
+    report = eng.repair(vault="x", reindex=True, remove_orphans=True)
+
+    assert [tuple(r) for r in conn.execute("SELECT * FROM memories")] == before
+    assert (report["missing_found"], report["missing_reindexed"]) == (1, 0)
+    assert report["in_sync"] is False
+    assert mem.id in caplog.text
+    eng.close()
+
+
+def test_sqlite_reindex_rebuilds_null_vector_in_its_own_place(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        EmbeddingFactory, "create", staticmethod(lambda config: _FakeEmbeddings())
+    )
+    eng = VaultEngine({"storage": {"path": str(tmp_path), "type": "sqlite-vec"}})
+    eng.store("text", vault="x")
+    conn = eng._vector_semantic._lazy_conn()
+    conn.execute("UPDATE memories SET vector = NULL")
+    conn.commit()
+    report = eng.repair(vault="x", reindex=True)
+    assert (report["missing_reindexed"], report["in_sync"]) == (1, True)
+    eng.close()

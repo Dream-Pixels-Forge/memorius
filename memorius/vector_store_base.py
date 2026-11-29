@@ -73,6 +73,11 @@ class VectorStore(ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} does not support repair")
 
+    def add_would_replace_elsewhere(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """True if adding this ID at (vault, shelf) would overwrite a copy
+        stored somewhere else. Only backends with one row per ID can."""
+        return False
+
     @abstractmethod
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""

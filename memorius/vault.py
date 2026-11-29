@@ -798,6 +798,14 @@ class VaultEngine:
                 if not row["content"]:
                     continue
                 try:
+                    if self.stores()[name][1].add_would_replace_elsewhere(
+                        row["id"], row["vault"], row["shelf"],
+                    ):
+                        logger.warning(
+                            "repair: %s not reindexed: its only row is stored under "
+                            "another vault or shelf and would be overwritten", row["id"],
+                        )
+                        continue
                     # Unreadable metadata must fail here, not become {}.
                     metadata = json.loads(row["metadata"] or "{}")
                     if not isinstance(metadata, dict):
