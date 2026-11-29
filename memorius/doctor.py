@@ -80,9 +80,8 @@ def run_checks(engine=None) -> dict[str, Any]:
         # 4. Row count drift: memory_meta vs Chroma collections
         try:
             meta_count = engine._meta.count_meta_rows()
-            chroma = engine._vector._lazy_client()
             vector_count = 0
-            for col in chroma.list_collections():
+            for col in engine._vector.managed_collections():
                 vector_count += col.count()
             if meta_count == vector_count:
                 _add("vector_count_match", "ok", f"meta={meta_count}, vectors={vector_count}")
