@@ -334,7 +334,7 @@ class McpServer:
         },
         {
             "name": "memorius_repair",
-            "description": "Report drift between the vector and metadata stores. Optionally re-embeds missing vectors (reindex) or permanently deletes orphaned vectors that have no memory_meta row (remove_orphans). Orphans may be valid old memories: use dry_run first and get the user's approval before removing them. This is the remedy for doctor's vector_count_match drift warning.",
+            "description": "Report drift between the vector and metadata stores. Optionally re-embeds missing vectors (reindex) or permanently deletes orphaned vectors that have no memory_meta row (remove_orphans). Orphans may be valid old memories: use dry_run first, stop other writers and get the user's approval before removing them. Conflicts (records whose vault/shelf doesn't match where they are stored) are never deleted. This is the remedy for doctor's vector_count_match drift warning.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

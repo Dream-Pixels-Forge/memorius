@@ -225,7 +225,7 @@ codex mcp add memorius -- memorius serve       # Codex CLI
 | `memorius_graph_stats`, `memorius_graph_export`, `memorius_contradictions` | | `graph …` |
 
 `*` = required. If `MEMORIUS_MCP_TOKEN` is set, the destructive tools (`delete`, `prune`,
-`consolidate`, `graph_export`) also need an `mcp_token` argument — ask the user for it; never guess.
+`consolidate`, `graph_export`, and `repair` with `remove_orphans: true`) also need an `mcp_token` argument — ask the user for it; never guess.
 
 ---
 

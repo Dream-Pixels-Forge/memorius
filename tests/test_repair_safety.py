@@ -159,6 +159,137 @@ def test_legacy_originals_are_never_touched(tmp_path, monkeypatch):
     eng.close()
 
 
+# ── Collections that mix vaults ─────────────────────────────────────────────
+# Old names merged e.g. Work/work, and an old migration labelled the whole
+# collection with its first record's vault.
+
+
+@pytest.fixture
+def chroma(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        EmbeddingFactory, "create", staticmethod(lambda config: _FakeEmbeddings())
+    )
+    eng = VaultEngine({"storage": {"path": str(tmp_path), "type": "chroma"}})
+    yield eng
+    eng.close()
+
+
+def _put(engine, collection, record, content):
+    """Add a record whose own place may differ from its collection's label."""
+    mid = str(uuid.uuid4())
+    engine._vector_semantic._collection(*collection).add(
+        ids=[mid], documents=[content],
+        embeddings=_FakeEmbeddings().embed([content]),
+        metadatas=[{"vault": record[0], "shelf": record[1]} if record else {"k": "v"}],
+    )
+    return mid
+
+
+def _ids(engine, collection):
+    return set(engine._vector_semantic._collection(*collection).get(include=[])["ids"])
+
+
+MIXED = [
+    (("Work", "notes"), ("work", "notes")),
+    (("my-v", "x"), ("my_v", "x")),
+    (("a", "b_c"), ("a_b", "c")),
+    (("a", "B"), ("a", "b")),
+]
+
+
+def test_plain_vault_repair_leaves_other_vaults_alone(engine):
+    """Uses no new options, so it shows the original bug on old code."""
+    engine.store("one", vault="a")
+    engine.store("two", vault="b")
+    engine.repair(vault="a")
+    assert engine._vector_semantic.count("b") == 1
+
+
+@pytest.mark.parametrize(("label", "other"), MIXED)
+def test_mixed_collection_never_loses_the_other_places_records(chroma, label, other):
+    own = _put(chroma, label, label, "own orphan")
+    foreign = _put(chroma, label, other, "someone else's only copy")
+    bare = _put(chroma, label, None, "no vault or shelf")
+
+    for vault in {label[0], other[0]}:
+        preview = chroma.repair(vault=vault, dry_run=True)
+        expected = [own] if vault == label[0] else []
+        assert [o["id"] for o in preview["orphans"]] == expected
+        assert preview["vector_count"] == len(expected)
+        assert preview["conflicts"] == []
+
+    report = chroma.repair(dry_run=True)
+    assert [o["id"] for o in report["orphans"]] == [own]
+    assert report["conflicts_found"] == 2
+    by_id = {c["id"]: c for c in report["conflicts"]}
+    assert (by_id[foreign]["vault"], by_id[foreign]["shelf"]) == label
+    assert (by_id[foreign]["record_vault"], by_id[foreign]["record_shelf"]) == other
+    assert (by_id[bare]["record_vault"], by_id[bare]["record_shelf"]) == (None, None)
+
+    for vault in (label[0], other[0], None):
+        chroma.repair(vault=vault, remove_orphans=True, reindex=True)
+    assert _ids(chroma, label) == {foreign, bare}
+
+
+def test_tracked_record_in_another_vaults_collection_is_missing(chroma):
+    """The engine can't load it from there, so its vault isn't in sync."""
+    mid = _put(chroma, ("my-v", "x"), ("my_v", "x"), "text")
+    chroma._meta_semantic.track_memory(mid, "my_v", "x", "f", "n", "text", {"k": 1})
+
+    other = chroma.repair(vault="my-v")
+    assert (other["meta_count"], other["vector_count"]) == (0, 0)
+    assert other["in_sync"] is True
+    mine = chroma.repair(vault="my_v")
+    assert (mine["meta_count"], mine["vector_count"], mine["missing_found"]) == (1, 0, 1)
+    assert mine["in_sync"] is False
+
+    fixed = chroma.repair(vault="my_v", reindex=True, remove_orphans=True)
+    assert (fixed["vector_count"], fixed["in_sync"]) == (1, True)
+    assert chroma.get_memory(mid).metadata == {"k": 1}
+    assert _ids(chroma, ("my-v", "x")) == {mid}  # other collection unchanged
+
+
+def test_user_metadata_cannot_change_a_records_vault(chroma):
+    tracked = chroma.store("t", vault="real", metadata={"vault": "spoof", "shelf": "s"})
+    untracked = _put(chroma, ("real", "default"), ("spoof", "s"), "u")
+    chroma.store("s", vault="spoof")
+
+    for vault in ("real", "spoof", None):
+        report = chroma.repair(vault=vault, remove_orphans=True, reindex=True)
+        assert (report["orphans_found"], report["missing_found"]) == (0, 0)
+        assert report["in_sync"] is True
+    assert _ids(chroma, ("real", "default")) == {tracked.id, untracked}
+
+
+@pytest.mark.parametrize("bad", ["null", "[]", '"text"'])
+def test_non_object_metadata_is_not_replaced_with_empty(engine, bad):
+    mem = engine.store("fact", metadata={"k": "v"})
+    engine._vector_semantic.delete(mem.id, mem.vault, mem.shelf)
+    engine._meta_semantic.execute(
+        "UPDATE memory_meta SET metadata = ? WHERE id = ?", (bad, mem.id)
+    )
+    report = engine.repair(reindex=True)
+    assert (report["missing_found"], report["missing_reindexed"]) == (1, 0)
+
+
+def test_cli_explains_failed_reindex_and_conflicts(capsys):
+    from memorius.cli.main import cmd_repair
+
+    engine = MagicMock()
+    engine.repair.return_value = {
+        "meta_count": 1, "vector_count": 0, "orphans_found": 0, "orphans_removed": 0,
+        "missing_found": 1, "missing_reindexed": 0, "conflicts_found": 2,
+        "in_sync": False, "dry_run": False,
+    }
+    cmd_repair(engine, Namespace(vault=None, reindex=True, dry_run=False,
+                                 remove_orphans=False, output_json=False), {})
+    out = capsys.readouterr().out
+    assert "use --reindex" not in out
+    assert "warnings" in out
+    assert "conflicts found:   2" in out
+    assert "never deleted" in out
+
+
 @pytest.mark.parametrize(
     ("value", "expected"), [(True, True), (False, False), ("false", False), (1, False)]
 )

@@ -18,6 +18,11 @@
   treated every memory outside `X` as orphaned and deleted its vector. If you
   ran it, back up the storage directory, then use this version's
   `memorius repair --reindex` to rebuild missing vectors with their metadata.
+- **Repair never deletes records whose vault is unclear.** Older migrations
+  could put several vaults (such as `Work` and `work`) in one collection.
+  Records that don't match their collection's vault and shelf are listed as
+  conflicts when you repair all vaults. A memory stored in the wrong
+  collection now counts as missing, and `--reindex` adds it to the right one.
 - **Repair covers both stores and both backends.** It skipped mined memories,
   lost metadata with `--reindex` and crashed on sqlite-vec. It also ignores
   old-style collections, which may be the only copy of old memories.

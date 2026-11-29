@@ -295,7 +295,8 @@ def _main():
     repair_p.add_argument("--remove-orphans", action="store_true",
                           help="Permanently delete vectors with no metadata row. These may be "
                                "valid memories from very old versions: review with "
-                               "--dry-run --json and back up the storage directory first")
+                               "--dry-run --json, stop everything else using Memorius and "
+                               "back up the storage directory first")
     repair_p.add_argument("--dry-run", action="store_true",
                           help="Preview changes without touching the vector store")
     repair_p.add_argument("--json", dest="output_json", action="store_true",
@@ -1522,6 +1523,7 @@ def cmd_repair(engine, args, config):
     print(f"  vector_count:      {result['vector_count']}")
     print(f"  orphans found:     {result['orphans_found']}")
     print(f"  orphans removed:   {result['orphans_removed']}")
+    print(f"  conflicts found:   {result['conflicts_found']}")
     print(f"  missing found:     {result['missing_found']}")
     print(f"  missing reindexed: {result['missing_reindexed']}")
 
@@ -1532,10 +1534,18 @@ def cmd_repair(engine, args, config):
     else:
         print("\nNot in sync.")
     if result["missing_found"] > result["missing_reindexed"]:
-        print("Missing vectors: use --reindex to re-embed them.")
+        if args.reindex and not result["dry_run"]:
+            print("Some vectors could not be rebuilt: the memory has no text, "
+                  "or see the warnings above.")
+        else:
+            print("Missing vectors: use --reindex to re-embed them.")
     if result["orphans_found"] > result["orphans_removed"]:
         print("Orphaned vectors may be valid old memories. Review them with "
-              "--dry-run --json and back up before using --remove-orphans.")
+              "--dry-run --json, stop everything else using Memorius and back "
+              "up before using --remove-orphans.")
+    if result["conflicts_found"]:
+        print("Conflicting records may belong to another vault, so they are "
+              "never deleted. List them with --dry-run --json.")
 
 
 def cmd_list(engine, args, config):

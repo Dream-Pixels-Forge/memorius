@@ -708,7 +708,12 @@ class VaultEngine:
 
         * **Orphaned vectors** have no ``memory_meta`` row. They are only
           reported by default: they may be valid memories from before
-          metadata tracking (pre-v0.2). ``remove_orphans=True`` deletes them.
+          metadata tracking (pre-v0.2). ``remove_orphans=True`` deletes them,
+          but only if where they are stored matches the record's own vault
+          and shelf. If those differ, the record is a *conflict*: it may be
+          another vault's only copy, so it is never deleted. Conflicts are
+          only listed when ``vault`` is None, and don't affect counts or
+          ``in_sync``.
         * **Missing vectors** are ``memory_meta`` rows absent from the vector
           store, so search can't find them. ``reindex=True`` re-embeds them
           with their metadata.
@@ -717,20 +722,23 @@ class VaultEngine:
             vault: only report on and change this vault.
             reindex: re-embed metadata rows missing a vector.
             dry_run: report without changing anything.
-            remove_orphans: permanently delete orphaned vectors.
+            remove_orphans: permanently delete orphaned vectors. Stop other
+                writers first: a memory being stored can look orphaned.
 
         Returns:
             dict with keys: orphans_found, orphans_removed, missing_found,
             missing_reindexed, in_sync, dry_run, meta_count, vector_count,
-            orphans (list of {id, vault, shelf, store}). Counts cover both
-            stores, limited to ``vault`` when given.
+            orphans (list of {id, vault, shelf, store}), conflicts_found,
+            conflicts (as orphans, plus record_vault and record_shelf).
+            Counts cover both stores, limited to ``vault`` when given. Extra
+            copies of a tracked memory are not counted or changed.
         """
         # Read every vector listing BEFORE any metadata: store() writes the
         # vector first, so the reverse order would make new memories look
         # orphaned. Metadata is read for all vaults, because an ID tracked
         # anywhere is never an orphan; ``vault`` only narrows the results.
-        places = {
-            name: vector.list_record_places()
+        stored = {
+            name: vector.list_records()
             for name, (_, vector) in self.stores().items()
         }
         rows = {
@@ -740,22 +748,33 @@ class VaultEngine:
         tracked = {mid for store_rows in rows.values() for mid in store_rows}
 
         orphans: list[dict[str, str]] = []
+        conflicts: list[dict[str, str | None]] = []
         missing: list[tuple[str, dict[str, Any]]] = []
         meta_count = vector_count = 0
         for name in self.stores():
-            for mid, mid_places in sorted(places[name].items()):
-                for v, s in mid_places:
-                    if vault is not None and v != vault:
-                        continue
-                    vector_count += 1
-                    if mid not in tracked:
-                        orphans.append({"id": mid, "vault": v, "shelf": s, "store": name})
-            for mid, row in rows[name].items():
+            # A tracked memory is present only where the engine looks for it.
+            present = {(rec.id, *rec.place) for rec in stored[name]}
+            for row in rows[name].values():
                 if vault is not None and row["vault"] != vault:
                     continue
                 meta_count += 1
-                if mid not in places[name]:
+                if (row["id"], row["vault"], row["shelf"]) in present:
+                    vector_count += 1
+                else:
                     missing.append((name, row))
+            for rec in sorted(stored[name], key=lambda r: (r.id, r.place)):
+                if rec.id in tracked:
+                    continue
+                found = {"id": rec.id, "vault": rec.vault, "shelf": rec.shelf,
+                         "store": name}
+                if rec.is_consistent:
+                    if vault is None or rec.vault == vault:
+                        orphans.append(found)
+                elif vault is None:
+                    # The owner is unknown, so it belongs in no vault's report.
+                    conflicts.append({**found, "record_vault": rec.record_vault,
+                                      "record_shelf": rec.record_shelf})
+        vector_count += len(orphans)
 
         orphans_removed = 0
         if remove_orphans and not dry_run:
@@ -774,6 +793,10 @@ class VaultEngine:
                 if not row["content"]:
                     continue
                 try:
+                    # Unreadable metadata must fail here, not become {}.
+                    metadata = json.loads(row["metadata"] or "{}")
+                    if not isinstance(metadata, dict):
+                        raise TypeError("metadata is not a JSON object")
                     self.stores()[name][1].add(Memory(
                         id=row["id"],
                         vault=row["vault"],
@@ -781,8 +804,7 @@ class VaultEngine:
                         folder=row["folder"],
                         note=row["note"],
                         content=row["content"],
-                        # Unreadable metadata must fail here, not become {}.
-                        metadata=json.loads(row["metadata"] or "{}"),
+                        metadata=metadata,
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                         vector=None,
@@ -805,6 +827,8 @@ class VaultEngine:
             "meta_count": meta_count,
             "vector_count": vector_count - orphans_removed + missing_reindexed,
             "orphans": orphans,
+            "conflicts_found": len(conflicts),
+            "conflicts": conflicts,
         }
 
     # ── Learning methods (v0.8.2) ──

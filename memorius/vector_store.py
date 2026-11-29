@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from memorius.embeddings import EmbeddingProvider
-from memorius.vector_store_base import VectorStore
+from memorius.vector_store_base import StoredRecord, VectorStore
 
 logger = logging.getLogger("memorius.vector")
 
@@ -274,18 +274,25 @@ class ChromaStore(VectorStore):
             result.append({"vault": vault, "shelf": shelf, "count": count})
         return result
 
-    def list_record_places(self) -> dict[str, list[tuple[str, str]]]:
+    def list_records(self) -> list[StoredRecord]:
         """See base class. Legacy-named collections (no ``memorius_vault``)
         are excluded: they may be a user's only copy of old memories."""
-        places: dict[str, list[tuple[str, str]]] = {}
+        records: list[StoredRecord] = []
         for col in self._lazy_client().list_collections():
-            meta = col.metadata or {}
-            if "memorius_vault" not in meta or "memorius_shelf" not in meta:
+            label = col.metadata or {}
+            if "memorius_vault" not in label or "memorius_shelf" not in label:
                 continue
-            place = (cast(str, meta["memorius_vault"]), cast(str, meta["memorius_shelf"]))
-            for mid in col.get(include=[])["ids"]:
-                places.setdefault(mid, []).append(place)
-        return places
+            res = col.get(include=["metadatas"])
+            for mid, meta in zip(res["ids"], res["metadatas"] or [], strict=True):
+                own = cast(dict[str, Any], meta or {})
+                records.append(StoredRecord(
+                    mid,
+                    cast(str, label["memorius_vault"]),
+                    cast(str, label["memorius_shelf"]),
+                    own.get("vault"),
+                    own.get("shelf"),
+                ))
+        return records
 
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""

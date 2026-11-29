@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from memorius.embeddings import EmbeddingProvider
-from memorius.vector_store_base import VectorStore
+from memorius.vector_store_base import StoredRecord, VectorStore
 
 logger = logging.getLogger("memorius.vector.sqlite_vec")
 
@@ -291,12 +291,16 @@ class SqliteVecStore(VectorStore):
         ).fetchall()
         return [{"vault": r["vault"], "shelf": r["shelf"], "count": r["cnt"]} for r in rows]
 
-    def list_record_places(self) -> dict[str, list[tuple[str, str]]]:
-        """See base class. Rows without a vector count as missing."""
+    def list_records(self) -> list[StoredRecord]:
+        """See base class. A row has one place, so it always agrees with
+        itself. Rows without a vector count as missing."""
         rows = self._lazy_conn().execute(
             "SELECT id, vault, shelf FROM memories WHERE vector IS NOT NULL"
         ).fetchall()
-        return {row["id"]: [(row["vault"], row["shelf"])] for row in rows}
+        return [
+            StoredRecord(r["id"], r["vault"], r["shelf"], r["vault"], r["shelf"])
+            for r in rows
+        ]
 
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""

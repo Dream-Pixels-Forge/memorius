@@ -7,7 +7,31 @@ This enables swappable backends with a single API surface.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, NamedTuple
+
+
+class StoredRecord(NamedTuple):
+    """One stored copy of a memory.
+
+    ``vault``/``shelf`` say where the copy is stored. ``record_vault`` and
+    ``record_shelf`` come from the record itself. They can disagree: an old
+    migration put several vaults in one collection, and user metadata can
+    overwrite the record's values. Neither side can be trusted alone.
+    """
+
+    id: str
+    vault: str
+    shelf: str
+    record_vault: str | None
+    record_shelf: str | None
+
+    @property
+    def place(self) -> tuple[str, str]:
+        return (self.vault, self.shelf)
+
+    @property
+    def is_consistent(self) -> bool:
+        return self.place == (self.record_vault, self.record_shelf)
 
 
 class VectorStore(ABC):
@@ -40,12 +64,12 @@ class VectorStore(ABC):
         """List all vault/shelf combos with counts."""
         ...
 
-    def list_record_places(self) -> dict[str, list[tuple[str, str]]]:
-        """Map each stored memory ID to the (vault, shelf) pairs holding it.
+    def list_records(self) -> list[StoredRecord]:
+        """List every stored copy of every memory, for repair.
 
-        Used by repair. Passing a pair to ``delete`` must remove exactly that
-        copy. Must raise, not skip, on unreadable data: a partial listing
-        would make healthy memories look missing.
+        Passing a copy's ``id``, ``vault`` and ``shelf`` to ``delete`` must
+        remove exactly that copy. Must raise, not skip, on unreadable data: a
+        partial listing would make healthy memories look missing.
         """
         raise NotImplementedError(f"{type(self).__name__} does not support repair")
 

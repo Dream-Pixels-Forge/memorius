@@ -163,7 +163,7 @@
             <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
             <tbody>
               <tr><td><code>memorius_doctor</code></td><td>Run health checks — config, storage, vector store, graph integrity.</td></tr>
-              <tr><td><code>memorius_repair</code></td><td>Reconcile vector ↔ metadata drift; remove orphans, optionally re-embed. <em>New in v0.8.6.</em></td></tr>
+              <tr><td><code>memorius_repair</code></td><td>Report vector ↔ metadata drift. Optionally re-embed missing vectors (<code>reindex</code>) or permanently delete orphans (<code>remove_orphans: true</code>, which also needs <code>mcp_token</code> when <code>MEMORIUS_MCP_TOKEN</code> is set). <em>New in v0.8.6.</em></td></tr>
             </tbody>
           </table>
         </div>
