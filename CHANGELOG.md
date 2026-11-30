@@ -33,13 +33,6 @@
 - **Repair covers both stores and both backends.** It skipped mined memories,
   lost metadata with `--reindex` and crashed on sqlite-vec. It also ignores
   old-style collections, which may be the only copy of old memories.
-- **Upgrades no longer hide old memories.** Migrating Chroma
-  collections with old-style names failed after creating the new, empty collection, and later
-  starts then skipped it. Migration now copies in batches, confirms every
-  record, resumes after a failure, and recovers affected vaults without
-  overwriting newer records or restoring deleted ones. Collections shared by
-  several vaults are split correctly, and failures are logged as warnings.
-- **Repair and doctor ignore legacy originals**, so repair can't delete them.
 
 ### Changed
 - **JSON backup format is now schema v2**, with `store` labels and `archived`
@@ -49,9 +42,6 @@
 - **Repair only reports orphaned vectors by default.** Some are valid memories
   from very old versions. Deleting them now needs `--remove-orphans` (MCP:
   `remove_orphans: true`, plus the token if `MEMORIUS_MCP_TOKEN` is set).
-- **Migrated legacy collections are kept on disk** for recovery, hidden from
-  search and counts. They use extra space and still contain the text of
-  memories you delete after migration.
 
 ## v0.9.11 (2026-11-26)
 
