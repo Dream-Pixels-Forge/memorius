@@ -14,10 +14,14 @@ from pathlib import Path
 from typing import Any, cast
 
 from memorius.embeddings import EmbeddingProvider
-from memorius.vector_store_base import VectorStore
+from memorius.vector_store_base import StoredRecord, VectorStore
 
 logger = logging.getLogger("memorius.vector")
 
+
+# Chroma binds one SQL variable per record when it reads metadata, and SQLite
+# allows 32,766, so larger collections must be read in pages.
+_LIST_PAGE_SIZE = 5000
 
 _ALLOWED_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 
@@ -273,6 +277,46 @@ class ChromaStore(VectorStore):
                     vault, shelf = name, ""
             result.append({"vault": vault, "shelf": shelf, "count": count})
         return result
+
+    def has_vector(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """See base class. Doesn't use ``_collection``/``get_by_ids``, which
+        treat read errors as "not found"."""
+        name = self._collection_name(vault, shelf)
+        client = self._lazy_client()
+        if name not in {col.name for col in client.list_collections()}:
+            return False
+        return bool(client.get_collection(name).get(ids=[memory_id], include=[])["ids"])
+
+    def list_records(self) -> list[StoredRecord]:
+        """See base class. Legacy-named collections (no ``memorius_vault``)
+        are excluded: they may be a user's only copy of old memories."""
+        records: list[StoredRecord] = []
+        for col in self._lazy_client().list_collections():
+            label = col.metadata or {}
+            if "memorius_vault" not in label or "memorius_shelf" not in label:
+                continue
+            # IDs come from a single read, so writes between pages can't drop
+            # a record that was already there. Records added later are not
+            # listed; repair re-checks before calling anything missing. A
+            # record whose details are gone by its page gets none, so it
+            # can't be deleted as an orphan.
+            ids = col.get(include=[])["ids"]
+            details: dict[str, Any] = {}
+            for start in range(0, len(ids), _LIST_PAGE_SIZE):
+                res = col.get(
+                    ids=ids[start:start + _LIST_PAGE_SIZE], include=["metadatas"],
+                )
+                details.update(zip(res["ids"], res["metadatas"] or [], strict=True))
+            for mid in ids:
+                own = cast(dict[str, Any], details.get(mid) or {})
+                records.append(StoredRecord(
+                    mid,
+                    cast(str, label["memorius_vault"]),
+                    cast(str, label["memorius_shelf"]),
+                    own.get("vault"),
+                    own.get("shelf"),
+                ))
+        return records
 
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""

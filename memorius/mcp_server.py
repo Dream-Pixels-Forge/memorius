@@ -334,12 +334,14 @@ class McpServer:
         },
         {
             "name": "memorius_repair",
-            "description": "Reconcile the vector store with the metadata store — removes orphaned vectors (those with no matching memory_meta row) and optionally re-embeds missing vectors. Use dry_run to preview first. This is the remedy for doctor's vector_count_match drift warning.",
+            "description": "Report drift between the vector and metadata stores. Optionally re-embeds missing vectors (reindex) or permanently deletes orphaned vectors that have no memory_meta row (remove_orphans). Orphans may be valid old memories: use dry_run first, stop other writers and get the user's approval before removing them. Conflicts (records whose vault/shelf doesn't match where they are stored) are never deleted. This is the remedy for doctor's vector_count_match drift warning.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vault": {"type": "string", "description": "Restrict the repair to a single vault (default: all vaults)"},
-                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing (default: false)", "default": False},
+                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing. Stop other writers first (default: false)", "default": False},
+                    "remove_orphans": {"type": "boolean", "description": "Permanently delete orphaned vectors; needs mcp_token when MEMORIUS_MCP_TOKEN is set (default: false)", "default": False},
+                    "mcp_token": {"type": "string", "description": "Required for remove_orphans when MEMORIUS_MCP_TOKEN is set"},
                     "dry_run": {"type": "boolean", "description": "Preview changes without mutating the vector store (default: false)", "default": False},
                     "idempotency_key": {"type": "string", "description": "Idempotency key — repeat calls with same key return cached result"},
                 },
@@ -567,7 +569,10 @@ class McpServer:
         mcp_token = os.environ.get("MEMORIUS_MCP_TOKEN")
         if not mcp_token:
             return None  # auth not configured — open access
-        if tool_name not in self._MCP_DESTRUCTIVE_TOOLS:
+        removes_orphans = (
+            tool_name == "memorius_repair" and arguments.get("remove_orphans") is True
+        )
+        if tool_name not in self._MCP_DESTRUCTIVE_TOOLS and not removes_orphans:
             return None  # non-destructive tool — open access
         provided = arguments.get("mcp_token", "")
         if not hmac.compare_digest(str(provided).encode(), mcp_token.encode()):
@@ -922,6 +927,8 @@ class McpServer:
             vault=vault,
             reindex=bool(args.get("reindex", False)),
             dry_run=bool(args.get("dry_run", False)),
+            # Only a literal true may delete: bool("false") is True.
+            remove_orphans=args.get("remove_orphans") is True,
         )
         return result
 
