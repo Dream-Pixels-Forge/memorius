@@ -291,7 +291,8 @@ def _main():
     )
     repair_p.add_argument("--vault", default=None, help="Restrict the repair to a single vault")
     repair_p.add_argument("--reindex", action="store_true",
-                          help="Re-embed content for metadata rows whose vector is missing")
+                          help="Re-embed content for metadata rows whose vector is missing. "
+                               "Stop everything else using Memorius first")
     repair_p.add_argument("--remove-orphans", action="store_true",
                           help="Permanently delete vectors with no metadata row. These may be "
                                "valid memories from very old versions: review with "
@@ -1538,7 +1539,8 @@ def cmd_repair(engine, args, config):
             print("Some vectors could not be rebuilt: the memory has no text, "
                   "or see the warnings above.")
         else:
-            print("Missing vectors: use --reindex to re-embed them.")
+            print("Missing vectors: stop everything else using Memorius, then "
+                  "use --reindex to re-embed them.")
     if result["orphans_found"] > result["orphans_removed"]:
         print("Orphaned vectors may be valid old memories. Review them with "
               "--dry-run --json, stop everything else using Memorius and back "

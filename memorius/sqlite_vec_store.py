@@ -302,6 +302,14 @@ class SqliteVecStore(VectorStore):
             for r in rows
         ]
 
+    def has_vector(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """See base class."""
+        return self._lazy_conn().execute(
+            "SELECT 1 FROM memories WHERE id = ? AND vault = ? AND shelf = ? "
+            "AND vector IS NOT NULL",
+            (memory_id, vault, shelf),
+        ).fetchone() is not None
+
     def add_would_replace_elsewhere(self, memory_id: str, vault: str, shelf: str) -> bool:
         """See base class. Includes rows without a vector: they hold text."""
         row = self._lazy_conn().execute(

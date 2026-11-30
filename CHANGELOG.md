@@ -25,6 +25,11 @@
   collection now counts as missing, and `--reindex` adds it to the right one.
   sqlite-vec holds one row per ID, so there `--reindex` logs a warning and
   leaves the misplaced row unchanged.
+- **Repair checks again before acting.** A memory stored or deleted while
+  repair runs is no longer reported as missing, and `--reindex` checks for
+  edits and deletes just before each write. A small timing risk remains, so
+  stop other Memorius processes before using `--reindex` or
+  `--remove-orphans`.
 - **Repair covers both stores and both backends.** It skipped mined memories,
   lost metadata with `--reindex` and crashed on sqlite-vec. It also ignores
   old-style collections, which may be the only copy of old memories.

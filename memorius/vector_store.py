@@ -296,6 +296,15 @@ class ChromaStore(VectorStore):
             result.append({"vault": vault, "shelf": shelf, "count": count})
         return result
 
+    def has_vector(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """See base class. Doesn't use ``_collection``/``get_by_ids``, which
+        treat read errors as "not found"."""
+        name = self._collection_name(vault, shelf)
+        client = self._lazy_client()
+        if name not in {col.name for col in client.list_collections()}:
+            return False
+        return bool(client.get_collection(name).get(ids=[memory_id], include=[])["ids"])
+
     def list_records(self) -> list[StoredRecord]:
         """See base class. Legacy-named collections (no ``memorius_vault``)
         are excluded: they may be a user's only copy of old memories."""
@@ -304,9 +313,11 @@ class ChromaStore(VectorStore):
             label = col.metadata or {}
             if "memorius_vault" not in label or "memorius_shelf" not in label:
                 continue
-            # IDs come from a single read, so writes between pages can't make
-            # a healthy record look missing. A record whose details are gone
-            # by its page gets none, so it can't be deleted as an orphan.
+            # IDs come from a single read, so writes between pages can't drop
+            # a record that was already there. Records added later are not
+            # listed; repair re-checks before calling anything missing. A
+            # record whose details are gone by its page gets none, so it
+            # can't be deleted as an orphan.
             ids = col.get(include=[])["ids"]
             details: dict[str, Any] = {}
             for start in range(0, len(ids), _LIST_PAGE_SIZE):

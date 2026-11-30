@@ -427,3 +427,150 @@ def test_sqlite_reindex_rebuilds_null_vector_in_its_own_place(tmp_path, monkeypa
     report = eng.repair(vault="x", reindex=True)
     assert (report["missing_reindexed"], report["in_sync"]) == (1, True)
     eng.close()
+
+
+# ── Other processes writing while repair runs ───────────────────────────────
+
+
+def _after_vector_listing(engine, monkeypatch, action):
+    """Run *action* once, after the first vector listing, before metadata."""
+    vector = engine._vector_episodic  # listed last
+    real, calls = vector.list_records, []
+
+    def listing():
+        records = real()
+        calls.append(1)
+        if len(calls) == 1:
+            action()
+        return records
+
+    monkeypatch.setattr(vector, "list_records", listing)
+
+
+@pytest.mark.parametrize("reindex", [False, True])
+def test_memory_stored_during_listing_is_not_missing(engine, monkeypatch, reindex):
+    engine.store("old", vault="a")
+    _after_vector_listing(
+        engine, monkeypatch, lambda: engine.store("new", vault="a"))
+    adds = []
+    real_add = engine._vector_semantic.add
+    monkeypatch.setattr(engine._vector_semantic, "add",
+                        lambda m: (adds.append(m.content), real_add(m)))
+
+    report = engine.repair(vault="a", reindex=reindex)
+
+    assert adds == ["new"]  # only store()'s own write
+    assert (report["missing_found"], report["missing_reindexed"]) == (0, 0)
+    assert (report["meta_count"], report["vector_count"]) == (2, 2)
+    assert report["in_sync"] is True
+
+
+def test_memory_stored_between_pages_is_not_missing(chroma, monkeypatch):
+    from chromadb.api.models.Collection import Collection
+
+    from memorius import vector_store
+
+    for i in range(3):
+        chroma.store(f"m{i}", vault="a")
+    monkeypatch.setattr(vector_store, "_LIST_PAGE_SIZE", 2)
+    real, stored = Collection.get, []
+
+    def get(self, *args, **kwargs):
+        result = real(self, *args, **kwargs)
+        if kwargs.get("include") == ["metadatas"] and not stored:
+            stored.append(1)
+            chroma.store("new", vault="a")
+        return result
+
+    monkeypatch.setattr(Collection, "get", get)
+    report = chroma.repair(reindex=True)
+    assert (report["meta_count"], report["vector_count"]) == (4, 4)
+    assert (report["missing_found"], report["missing_reindexed"]) == (0, 0)
+    assert report["in_sync"] is True
+
+
+def test_memory_deleted_after_metadata_listing_is_not_missing(engine, monkeypatch):
+    mem = engine.store("gone", vault="a")
+    engine._vector_semantic.delete(mem.id, mem.vault, mem.shelf)
+    meta = engine._meta_semantic
+    real = meta.list_memory_meta
+
+    def list_then_delete(*args, **kwargs):
+        rows = real(*args, **kwargs)
+        meta.delete_memory(mem.id)
+        return rows
+
+    monkeypatch.setattr(meta, "list_memory_meta", list_then_delete)
+    report = engine.repair(reindex=True)
+    assert (report["meta_count"], report["vector_count"]) == (0, 0)
+    assert (report["missing_found"], report["in_sync"]) == (0, True)
+    assert engine._vector_semantic.count() == 0
+
+
+def _during_reindex_embedding(engine, monkeypatch, action):
+    """Run *action* while reindex is embedding (the slow step)."""
+    real, calls = engine._embed.embed, []
+
+    def embed(texts):
+        calls.append(1)
+        if len(calls) == 1:
+            action()
+        return real(texts)
+
+    monkeypatch.setattr(engine._embed, "embed", embed)
+
+
+def _missing(engine, content):
+    mem = engine.store(content, vault="a")
+    engine._vector_semantic.delete(mem.id, mem.vault, mem.shelf)
+    return mem
+
+
+def test_edit_during_reindex_is_not_overwritten(engine, monkeypatch):
+    mem = _missing(engine, "v1")
+    _during_reindex_embedding(
+        engine, monkeypatch, lambda: engine.update_memory(mem.id, content="v2"))
+    report = engine.repair(reindex=True)
+    assert engine.get_memory(mem.id).content == "v2"
+    assert (report["missing_found"], report["missing_reindexed"]) == (0, 0)
+    assert (report["vector_count"], report["in_sync"]) == (1, True)
+
+
+def test_delete_during_reindex_is_not_undone(engine, monkeypatch):
+    mem = _missing(engine, "v1")
+    _during_reindex_embedding(
+        engine, monkeypatch, lambda: engine.delete(mem.id))
+    report = engine.repair(reindex=True)
+    assert engine._vector_semantic.count() == 0
+    assert (report["meta_count"], report["vector_count"]) == (0, 0)
+    assert (report["missing_found"], report["in_sync"]) == (0, True)
+
+
+def test_half_finished_edit_during_reindex_is_not_overwritten(
+    engine, monkeypatch, caplog,
+):
+    """update() writes metadata first; its vector write is still to come."""
+    mem = _missing(engine, "v1")
+    _during_reindex_embedding(
+        engine, monkeypatch,
+        lambda: engine._meta_semantic.update_memory_meta(mem.id, content="v2"))
+    report = engine.repair(reindex=True)
+    assert engine._vector_semantic.count() == 0
+    assert (report["missing_found"], report["missing_reindexed"]) == (1, 0)
+    assert report["in_sync"] is False
+    assert mem.id in caplog.text
+
+
+def test_has_vector_raises_instead_of_reporting_missing(chroma, monkeypatch):
+    mem = chroma.store("x", vault="a")
+    vector = chroma._vector_semantic
+    assert vector.has_vector(mem.id, "a", "default") is True
+    assert vector.has_vector(mem.id, "a", "nope") is False
+    vector._collections.clear()
+
+    def broken(name):
+        raise RuntimeError("cannot open")
+
+    monkeypatch.setattr(vector._lazy_client(), "get_collection", broken)
+    with pytest.raises(RuntimeError, match="cannot open"):
+        vector.has_vector(mem.id, "a", "default")

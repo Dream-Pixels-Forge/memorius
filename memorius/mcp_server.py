@@ -339,7 +339,7 @@ class McpServer:
                 "type": "object",
                 "properties": {
                     "vault": {"type": "string", "description": "Restrict the repair to a single vault (default: all vaults)"},
-                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing (default: false)", "default": False},
+                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing. Stop other writers first (default: false)", "default": False},
                     "remove_orphans": {"type": "boolean", "description": "Permanently delete orphaned vectors; needs mcp_token when MEMORIUS_MCP_TOKEN is set (default: false)", "default": False},
                     "mcp_token": {"type": "string", "description": "Required for remove_orphans when MEMORIUS_MCP_TOKEN is set"},
                     "dry_run": {"type": "boolean", "description": "Preview changes without mutating the vector store (default: false)", "default": False},

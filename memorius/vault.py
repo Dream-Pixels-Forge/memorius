@@ -725,7 +725,8 @@ class VaultEngine:
 
         Args:
             vault: only report on and change this vault.
-            reindex: re-embed metadata rows missing a vector.
+            reindex: re-embed metadata rows missing a vector. Stop other
+                writers first: a write at the same moment can be overwritten.
             dry_run: report without changing anything.
             remove_orphans: permanently delete orphaned vectors. Stop other
                 writers first: a memory being stored can look orphaned.
@@ -781,6 +782,24 @@ class VaultEngine:
                                       "record_shelf": rec.record_shelf})
         vector_count += len(orphans)
 
+        if missing:
+            # Memories stored or deleted since the first listing only look
+            # missing. List again, then make sure each row still exists.
+            relisted = {
+                (name, rec.id, *rec.place)
+                for name, (_, vector) in self.stores().items()
+                for rec in vector.list_records()
+            }
+            still_missing: list[tuple[str, dict[str, Any]]] = []
+            for name, row in missing:
+                if (name, row["id"], row["vault"], row["shelf"]) in relisted:
+                    vector_count += 1
+                elif self._repair_row_unchanged(name, row, place_only=True):
+                    still_missing.append((name, row))
+                else:
+                    meta_count -= 1
+            missing = still_missing
+
         orphans_removed = 0
         if remove_orphans and not dry_run:
             for orphan in orphans:
@@ -792,49 +811,33 @@ class VaultEngine:
                     orphan["id"], orphan["vault"], orphan["shelf"])
                 orphans_removed += 1
 
+        missing_found = len(missing)
         missing_reindexed = 0
         if reindex and not dry_run:
             for name, row in missing:
-                if not row["content"]:
-                    continue
                 try:
-                    if self.stores()[name][1].add_would_replace_elsewhere(
-                        row["id"], row["vault"], row["shelf"],
-                    ):
-                        logger.warning(
-                            "repair: %s not reindexed: its only row is stored under "
-                            "another vault or shelf and would be overwritten", row["id"],
-                        )
-                        continue
-                    # Unreadable metadata must fail here, not become {}.
-                    metadata = json.loads(row["metadata"] or "{}")
-                    if not isinstance(metadata, dict):
-                        raise TypeError("metadata is not a JSON object")
-                    self.stores()[name][1].add(Memory(
-                        id=row["id"],
-                        vault=row["vault"],
-                        shelf=row["shelf"],
-                        folder=row["folder"],
-                        note=row["note"],
-                        content=row["content"],
-                        metadata=metadata,
-                        created_at=row["created_at"],
-                        updated_at=row["updated_at"],
-                        vector=None,
-                    ))
-                    missing_reindexed += 1
+                    outcome = self._reindex_missing(name, row)
                 except Exception as exc:  # one bad row must not block the rest  # noqa: BLE001
                     logger.warning("repair: reindex failed for %s: %s", row["id"], exc)
+                    continue
+                if outcome == "reindexed":
+                    missing_reindexed += 1
+                elif outcome == "present":
+                    missing_found -= 1
+                    vector_count += 1
+                elif outcome == "gone":
+                    missing_found -= 1
+                    meta_count -= 1
 
         return {
             "orphans_found": len(orphans),
             "orphans_removed": orphans_removed,
-            "missing_found": len(missing),
+            "missing_found": missing_found,
             "missing_reindexed": missing_reindexed,
             "in_sync": (
                 not dry_run
                 and orphans_removed == len(orphans)
-                and missing_reindexed == len(missing)
+                and missing_reindexed == missing_found
             ),
             "dry_run": dry_run,
             "meta_count": meta_count,
@@ -843,6 +846,68 @@ class VaultEngine:
             "conflicts_found": len(conflicts),
             "conflicts": conflicts,
         }
+
+    def _repair_row_unchanged(
+        self, store: str, row: dict[str, Any], *, place_only: bool = False,
+    ) -> bool:
+        """True if *row* still exists in *store* with the same place (and,
+        unless ``place_only``, the same text and metadata)."""
+        current = self.stores()[store][0].get_memory_meta(row["id"])
+        keys = ["vault", "shelf"]
+        if not place_only:
+            keys += ["folder", "note", "content", "metadata"]
+        return current is not None and all(current[k] == row[k] for k in keys)
+
+    def _reindex_missing(self, store: str, row: dict[str, Any]) -> str:
+        """Rebuild the vector of one missing memory.
+
+        Embeds first, because that is slow, then checks right before writing
+        that no other process has stored, edited or deleted the memory. The
+        check and write are not atomic, so other writers should be stopped.
+
+        Returns:
+            "reindexed", "present" (another process added it), "gone" (the
+            memory was deleted or moved) or "skipped" (still missing).
+        """
+        _, vector = self.stores()[store]
+        mid, place = row["id"], (row["vault"], row["shelf"])
+        if not row["content"]:
+            return "skipped"
+        # Unreadable metadata must fail here, not become {}.
+        metadata = json.loads(row["metadata"] or "{}")
+        if not isinstance(metadata, dict):
+            raise TypeError("metadata is not a JSON object")
+        memory = Memory(
+            id=mid,
+            vault=row["vault"],
+            shelf=row["shelf"],
+            folder=row["folder"],
+            note=row["note"],
+            content=row["content"],
+            metadata=metadata,
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            vector=self._embed.embed([row["content"]])[0],
+        )
+
+        if vector.add_would_replace_elsewhere(mid, *place):
+            logger.warning(
+                "repair: %s not reindexed: its only row is stored under "
+                "another vault or shelf and would be overwritten", mid,
+            )
+            return "skipped"
+        if vector.has_vector(mid, *place):
+            return "present"
+        if not self._repair_row_unchanged(store, row, place_only=True):
+            return "gone"
+        if not self._repair_row_unchanged(store, row):
+            logger.warning(
+                "repair: %s not reindexed: it changed while repair was "
+                "running; run repair again", mid,
+            )
+            return "skipped"
+        vector.add(memory)
+        return "reindexed"
 
     # ── Learning methods (v0.8.2) ──
 
