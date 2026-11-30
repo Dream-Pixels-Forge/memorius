@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from memorius import legacy_migration
 from memorius.embeddings import EmbeddingProvider
 from memorius.vector_store_base import VectorStore
 
@@ -21,6 +20,17 @@ logger = logging.getLogger("memorius.vector")
 
 
 _ALLOWED_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+
+
+def _is_new_scheme(name: str) -> bool:
+    """True iff `name` follows the v<N>_<vault>_s<N>_<shelf> scheme."""
+    if not name or name[0] != "v":
+        return False
+    rest = name[1:]
+    i = 0
+    while i < len(rest) and rest[i].isdigit():
+        i += 1
+    return not (i == 0 or i >= len(rest) or rest[i] != "_")
 
 
 # ── Retry helpers ────────────────────────────────────────────────────────────
@@ -44,22 +54,12 @@ def _retry(fn, max_retries: int = 3, base_delay: float = 0.1, exceptions: tuple 
 class ChromaStore(VectorStore):
     """Vector store backed by ChromaDB."""
 
-    def __init__(self, path: Path, embedding_provider: EmbeddingProvider, config: dict | None = None,
-                 tracked_ids: legacy_migration.TrackedIds | None = None):
-        """
-        Args:
-            tracked_ids: returns which of the given IDs the metadata store
-                still lists. Legacy collections are only migrated when this
-                is given, because without it deleted memories could return.
-        """
+    def __init__(self, path: Path, embedding_provider: EmbeddingProvider, config: dict | None = None):
         self._path = path
         self._embed = embedding_provider
         self._config = config or {}
         self._client = None  # lazy
         self._collections: dict[str, Any] = {}
-        self._tracked_ids = tracked_ids
-        # Fully migrated originals: kept on disk, hidden from search/counts.
-        self._retired: set[str] = set()
 
     def _lazy_client(self):
         if self._client is not None:
@@ -69,23 +69,11 @@ class ChromaStore(VectorStore):
         self._client = chromadb.PersistentClient(
             path=str(self._path),
         )
-        if self._tracked_ids is not None:
-            self._retired = legacy_migration.migrate(
-                self._client, self._path, self._tracked_ids,
-                self._collection_name, self._collection,
-            )
+        try:
+            self._migrate_legacy_collections(self._client)
+        except Exception:  # best-effort: legacy migration failure should not block client init  # noqa: BLE001
+            logger.debug("Legacy collection migration failed (best-effort)")
         return self._client
-
-    def managed_collections(self) -> list[Any]:
-        """Current-scheme collections only.
-
-        Maintenance (repair, doctor) must use this: legacy originals are
-        recovery copies that must not be counted or modified.
-        """
-        return [
-            col for col in self._lazy_client().list_collections()
-            if not legacy_migration.is_legacy(col)
-        ]
 
     def _collection_name(self, vault: str, shelf: str) -> str:
         """Bijective, length-safe ChromaDB collection name for (vault, shelf)."""
@@ -237,11 +225,7 @@ class ChromaStore(VectorStore):
             return results
         # Merge across collections by ascending cosine distance, then truncate.
         paired = sorted(zip(distances, results), key=lambda x: x[0])
-        # A partly migrated legacy collection overlaps its new collection.
-        unique: dict[str, Memory] = {}
-        for _, mem in paired:
-            unique.setdefault(mem.id, mem)
-        return list(unique.values())[:n_results]
+        return [m for _, m in paired[:n_results]]
 
     def _resolve_collections(self, vault: str | None, shelf: str | None) -> list[str]:
         """Resolve collections to search based on filters."""
@@ -264,7 +248,7 @@ class ChromaStore(VectorStore):
         try:
             client = self._lazy_client()
             for col in client.list_collections():
-                if col.name not in self._collections and col.name not in self._retired:
+                if col.name not in self._collections:
                     self._collections[col.name] = col
         except Exception:  # best-effort: collection listing failure — search will lazy-load  # noqa: BLE001
             logger.debug("Failed to load collections from ChromaDB")
@@ -276,8 +260,6 @@ class ChromaStore(VectorStore):
         result = []
         for col in collections:
             name = col.name
-            if name in self._retired:
-                continue
             count = col.count()
             meta = col.metadata or {}
             vault = meta.get("memorius_vault")
@@ -351,3 +333,114 @@ class ChromaStore(VectorStore):
                 vector=vec,
             ))
         return out
+
+    def _migrate_legacy_collections(self, client):
+        """One-time, idempotent migration of legacy collection names to the
+        new length-safe scheme.
+
+        Recovers (vault, shelf) from the first record's metadata when
+        possible; leaves unrecoverable legacy collections untouched.
+        On every startup this is a no-op for collections already using the
+        new naming scheme (or carrying the ``memorius_vault`` metadata key).
+        """
+        migrated = 0
+        skipped = 0
+        for col in list(client.list_collections()):
+            name = col.name
+            meta = col.metadata or {}
+            if _is_new_scheme(name) or "memorius_vault" in meta:
+                continue
+            try:
+                count = col.count()
+            except Exception:  # best-effort: collection count unreadable — skip  # noqa: BLE001
+                skipped += 1
+                continue
+            probe = self._probe_collection_meta(col)
+            if probe is None:
+                skipped += 1
+                continue
+            vault, shelf = probe
+            new_name = self._collection_name(vault, shelf)
+            if new_name == name:
+                continue
+            try:
+                client.get_collection(new_name)
+                skipped += 1
+                continue
+            except Exception:  # best-effort: target collection already exists — skip this one  # noqa: BLE001, S110
+                pass
+            if self._migrate_single_collection(client, col, new_name, vault, shelf, count):
+                self._try_delete_old_collection(client, name)
+                self._collections[new_name] = self._collections.pop(name, None) or client.get_collection(new_name)
+                migrated += 1
+            else:
+                skipped += 1
+        if migrated or skipped:
+            logger.debug(
+                "Legacy collection migration: %d migrated, %d skipped",
+                migrated, skipped,
+            )
+
+    def _probe_collection_meta(self, col) -> tuple[str, str] | None:
+        """Extract (vault, shelf) from the first record in *col*.
+
+        Returns ``None`` when the metadata is missing or unreadable.
+        """
+        try:
+            probe = col.get(limit=1, include=["metadatas"])
+            probe_metas = probe.get("metadatas") or []
+            if not probe_metas:
+                return None
+            first_meta = probe_metas[0] or {}
+            vault = first_meta.get("vault")
+            shelf = first_meta.get("shelf")
+            if not vault or not shelf:
+                return None
+            return vault, shelf
+        except Exception:  # best-effort: metadata probe failed — cannot recover vault/shelf  # noqa: BLE001
+            return None
+
+    def _migrate_single_collection(
+        self, client, col, new_name: str, vault: str, shelf: str, count: int,
+    ) -> bool:
+        """Copy all records from *col* into a new-collection named *new_name*.
+
+        Returns ``True`` on success, ``False`` on failure (logged at DEBUG).
+        """
+        try:
+            new_col = client.create_collection(
+                new_name,
+                get_or_create=True,
+                metadata={
+                    "hnsw:space": "cosine",
+                    "memorius_vault": vault,
+                    "memorius_shelf": shelf,
+                },
+            )
+            payload = _retry(lambda: col.get(
+                limit=count,
+                include=["embeddings", "documents", "metadatas"],
+            ))
+            ids = payload.get("ids") or []
+            if not ids:
+                return False
+            embs_in = payload.get("embeddings") or []
+            docs_in = payload.get("documents") or []
+            metas_in = payload.get("metadatas") or []
+            new_col.upsert(
+                ids=ids,
+                embeddings=embs_in,
+                documents=docs_in,
+                metadatas=metas_in,
+            )
+            return True
+        except Exception as e:  # best-effort: single collection migration failure — skip, continue  # noqa: BLE001
+            logger.debug("Legacy collection migration failed for %s: %s", col.name, e)
+            return False
+
+    def _try_delete_old_collection(self, client, name: str) -> None:
+        """Best-effort deletion of a legacy collection after migration."""
+        try:
+            client.delete_collection(name)
+        except Exception:  # best-effort: old collection deletion failure — non-critical  # noqa: BLE001, S110
+            pass
