@@ -14,6 +14,11 @@
   episodic store (mined transcripts) and lost each memory's archived status.
   Both formats now cover both stores, and JSON import restores memories,
   hierarchy and graph edges to the store they came from.
+- **MCP true/false options mean what they say.** Tools read options such as
+  `reindex`, `dry_run`, `archive` and `rerank` with `bool()`, so the string
+  `"false"` counted as true: `memorius_repair` with `"reindex": "false"`
+  re-embedded vectors. These options now accept only JSON `true` or `false`
+  (or leaving them out); any other value returns an error and nothing runs.
 - **Repair no longer deletes other vaults' vectors.** `repair --vault X`
   treated every memory outside `X` as orphaned and deleted its vector. If you
   ran it, back up the storage directory, then use this version's
