@@ -24,9 +24,13 @@ def _server() -> McpServer:
     return server
 
 
-@pytest.mark.parametrize("value, expected", [(True, True), (False, False), (None, "default")])
+@pytest.mark.parametrize(
+    "value, expected", [(True, True), (False, False), (None, "default")]
+)
 def test_bool_arg_accepts_booleans_and_missing(value, expected):
-    assert _bool_arg({"flag": value}, "flag", True) is (True if expected == "default" else expected)
+    assert _bool_arg({"flag": value}, "flag", True) is (
+        True if expected == "default" else expected
+    )
     assert _bool_arg({}, "flag", False) is False
 
 
@@ -46,9 +50,14 @@ def test_repair_rejects_string_booleans(key):
 
 def test_repair_passes_real_booleans():
     server = _server()
-    server.tool_memorius_repair({"reindex": True, "dry_run": True, "remove_orphans": False})
+    server.tool_memorius_repair(
+        {"reindex": True, "dry_run": True, "remove_orphans": False}
+    )
     server._engine.repair.assert_called_once_with(
-        vault=None, reindex=True, dry_run=True, remove_orphans=False,
+        vault=None,
+        reindex=True,
+        dry_run=True,
+        remove_orphans=False,
     )
 
 
@@ -56,21 +65,28 @@ def test_repair_defaults():
     server = _server()
     server.tool_memorius_repair({})
     server._engine.repair.assert_called_once_with(
-        vault=None, reindex=False, dry_run=False, remove_orphans=False,
+        vault=None,
+        reindex=False,
+        dry_run=False,
+        remove_orphans=False,
     )
 
 
 @pytest.mark.parametrize("key", ["dry_run", "archive"])
 def test_prune_rejects_string_booleans(key):
     server = _server()
-    assert server.tool_memorius_prune({key: "false"}) == {"error": f"{key} must be true or false"}
+    assert server.tool_memorius_prune({key: "false"}) == {
+        "error": f"{key} must be true or false"
+    }
     server._engine.prune.assert_not_called()
 
 
 def test_prune_defaults_stay_safe():
     server = _server()
     server.tool_memorius_prune({})
-    server._engine.prune.assert_called_once_with(threshold=0.1, dry_run=True, archive=True)
+    server._engine.prune.assert_called_once_with(
+        threshold=0.1, dry_run=True, archive=True
+    )
 
 
 @pytest.mark.parametrize("key", ["expand_graph", "rerank"])
