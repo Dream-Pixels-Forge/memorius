@@ -290,15 +290,23 @@ def test_cli_explains_failed_reindex_and_conflicts(capsys):
     assert "never deleted" in out
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"), [(True, True), (False, False), ("false", False), (1, False)]
-)
+@pytest.mark.parametrize(("value", "expected"), [(True, True), (False, False)])
 def test_mcp_requires_literal_true_to_remove_orphans(value, expected):
     from memorius.mcp_server import McpServer
 
     server = McpServer(MagicMock())
     server.tool_memorius_repair({"remove_orphans": value})
     assert server._engine.repair.call_args.kwargs["remove_orphans"] is expected
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1])
+def test_mcp_rejects_non_boolean_remove_orphans(value):
+    from memorius.mcp_server import McpServer
+
+    server = McpServer(MagicMock())
+    result = server.tool_memorius_repair({"remove_orphans": value})
+    assert result == {"error": "remove_orphans must be true or false"}
+    server._engine.repair.assert_not_called()
 
 
 def test_mcp_token_required_only_to_remove_orphans(monkeypatch):

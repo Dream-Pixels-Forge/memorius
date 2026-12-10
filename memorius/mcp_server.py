@@ -31,6 +31,21 @@ from memorius.validation import (
 logger = logging.getLogger("memorius.mcp")
 
 
+def _bool_arg(args: dict, key: str, default: bool) -> bool:
+    """Read a boolean tool argument strictly.
+
+    ``bool()`` would turn the string ``"false"`` into True, so anything other
+    than a JSON boolean (or a missing/null value, which gives *default*) is
+    rejected with ValueError.
+    """
+    value = args.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{key} must be true or false")
+
+
 # ── Idempotency store for MCP destructive tools (H-02) ──
 class _McpIdempotencyStore:
     def __init__(self, ttl_seconds: int = 86400):
@@ -656,8 +671,11 @@ class McpServer:
         shelf = _validate_name(raw_shelf, "shelf") if raw_shelf else None
         folder = _validate_name(raw_folder, "folder") if raw_folder else None
         note = _validate_name(raw_note, "note") if raw_note else None
-        expand_graph = bool(args.get("expand_graph", False))
-        rerank = bool(args.get("rerank", False))
+        try:
+            expand_graph = _bool_arg(args, "expand_graph", False)
+            rerank = _bool_arg(args, "rerank", False)
+        except ValueError as e:
+            return {"error": str(e)}
         tags_in = args.get("tags")
         tags = [str(t) for t in tags_in] if isinstance(tags_in, list) and tags_in else None
 
@@ -912,8 +930,11 @@ class McpServer:
 
     def tool_memorius_prune(self, args: dict) -> dict:
         threshold = float(args.get("threshold", 0.1))
-        dry_run = bool(args.get("dry_run", True))
-        archive = bool(args.get("archive", True))
+        try:
+            dry_run = _bool_arg(args, "dry_run", True)
+            archive = _bool_arg(args, "archive", True)
+        except ValueError as e:
+            return {"error": str(e)}
         return self._engine.prune(threshold=threshold, dry_run=dry_run, archive=archive)
 
     def tool_memorius_doctor(self, args: dict) -> dict:
@@ -923,12 +944,19 @@ class McpServer:
     def tool_memorius_repair(self, args: dict) -> dict:
         raw_vault = args.get("vault")
         vault = _validate_name(raw_vault, "vault") if raw_vault else None
+        try:
+            reindex = _bool_arg(args, "reindex", False)
+            dry_run = _bool_arg(args, "dry_run", False)
+            # Only a literal true may delete; the token check in
+            # _check_mcp_auth relies on the same rule.
+            remove_orphans = _bool_arg(args, "remove_orphans", False)
+        except ValueError as e:
+            return {"error": str(e)}
         result = self._engine.repair(
             vault=vault,
-            reindex=bool(args.get("reindex", False)),
-            dry_run=bool(args.get("dry_run", False)),
-            # Only a literal true may delete: bool("false") is True.
-            remove_orphans=args.get("remove_orphans") is True,
+            reindex=reindex,
+            dry_run=dry_run,
+            remove_orphans=remove_orphans,
         )
         return result
 
