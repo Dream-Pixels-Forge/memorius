@@ -466,7 +466,16 @@ class HookEngine:
             if not text.strip():
                 return {"action": action.name, "status": "skipped", "reason": "no content found"}
 
-            memories = engine.mine(text=text, vault=vault_cfg)
+            memories = engine.mine(
+                text=text,
+                vault=vault_cfg,
+                writer=f"hook:{event.agent_name}",
+                source={
+                    "type": "hook",
+                    "session_id": event.session_id,
+                    "agent": event.agent_name,
+                },
+            )
             return {
                 "action": action.name,
                 "status": "done",

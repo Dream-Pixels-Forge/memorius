@@ -162,6 +162,8 @@ def import_notes(
             folder=folder_path,
             note=note_name,
             metadata=metadata,
+            method="import",
+            source={"type": "obsidian"},
         )
         count += 1
 

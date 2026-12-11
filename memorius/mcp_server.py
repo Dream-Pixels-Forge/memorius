@@ -82,6 +82,19 @@ class McpServer:
 
     def __init__(self, engine):
         self._engine = engine
+        self._client_info: dict = {}
+
+    def _writer_name(self) -> str:
+        client_info = getattr(self, "_client_info", {}) or {}
+        name = client_info.get("name")
+        return str(name) if name else "mcp"
+
+    def _source(self) -> dict:
+        client_info = getattr(self, "_client_info", {}) or {}
+        source = {"type": "mcp", "client": self._writer_name()}
+        if client_info.get("version"):
+            source["client_version"] = str(client_info["version"])
+        return source
 
     # ── Tool definitions ──
 
@@ -528,7 +541,7 @@ class McpServer:
         method = msg.get("method", "")
 
         if method == "initialize":
-            return self._handle_initialize(msg_id)
+            return self._handle_initialize(msg_id, msg.get("params", {}))
         elif method == "notifications/initialized":
             return None
         elif method == "tools/list":
@@ -538,7 +551,10 @@ class McpServer:
         else:
             return self._make_error(msg_id, -32601, f"Method not found: {method}")
 
-    def _handle_initialize(self, msg_id):
+    def _handle_initialize(self, msg_id, params: dict | None = None):
+        client_info = (params or {}).get("clientInfo")
+        if isinstance(client_info, dict):
+            self._client_info = client_info
         return self._make_response(msg_id, {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
@@ -632,6 +648,9 @@ class McpServer:
             folder=folder,
             note=note,
             ttl_days=args.get("ttl_days"),
+            writer=self._writer_name(),
+            method="store",
+            source=self._source(),
         )
         return {"id": memory.id, "vault": memory.vault, "path": f"{memory.shelf}/{memory.folder}/{memory.note}"}
 
@@ -704,6 +723,8 @@ class McpServer:
         memories = self._engine.mine(
             text=transcript,
             vault=vault,
+            writer=self._writer_name(),
+            source=self._source(),
         )
         return {"stored": len(memories), "memory_ids": [m.id for m in memories]}
 

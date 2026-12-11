@@ -413,6 +413,9 @@ class MemoriusAPI:
                     content=content, vault=vault, shelf=shelf,
                     folder=folder, note=note, metadata=payload.get("metadata"),
                     ttl_days=ttl_days,
+                    writer="rest",
+                    method="store",
+                    source={"type": "rest"},
                 )
                 # Record successful store
                 if PROMETHEUS_AVAILABLE:

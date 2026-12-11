@@ -600,6 +600,9 @@ def cmd_store(engine, args, config):
         folder=args.folder,
         note=args.note,
         ttl_days=args.ttl,
+        writer="cli",
+        method="store",
+        source={"type": "cli"},
     )
     print(f"Stored: {memory.id}")
     print(f"  Path: {memory.vault}/{memory.shelf}/{memory.folder}/{memory.note}")
@@ -672,6 +675,8 @@ def cmd_mine(engine, args, config):
     memories = engine.mine(
         text=text,
         vault=args.vault,
+        writer="cli",
+        source={"type": "cli"},
     )
     print(f"Mined {len(memories)} memories into {args.vault}/conversations/mined/transcript")
 
