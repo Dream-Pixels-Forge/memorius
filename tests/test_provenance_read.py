@@ -39,6 +39,14 @@ def engine():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _plain(memory):
+    return json.dumps(memory.to_dict())
+
+
+def _redacted(memory):
+    return json.dumps(memory.to_dict(redact_evidence=True))
+
+
 def _store_with_evidence(engine, text="provenance read probe"):
     return engine.store(
         text,
@@ -76,6 +84,10 @@ def test_to_dict_exposes_parsed_provenance(engine):
     assert d["provenance"]["writer"] == "read-agent"
     assert d["provenance"]["method"] == "store"
     assert d["provenance"]["evidence"]["quote"] == "the exact sentence"
+    # Default output still carries full evidence, including the raw metadata.
+    payload = _plain(memory)
+    assert "the exact sentence" in payload
+    assert "https://example.test/evidence" in payload
 
 
 def test_to_dict_redacts_evidence_on_request(engine):
@@ -87,6 +99,13 @@ def test_to_dict_redacts_evidence_on_request(engine):
     assert "quote" not in prov.get("evidence", {})
     assert "url" not in prov.get("evidence", {})
     assert prov["evidence"]["span"] == "12-34"
+    # The whole payload must be clean, not just the convenience block.
+    payload = _redacted(memory)
+    assert "the exact sentence" not in payload
+    assert "https://example.test/evidence" not in payload
+    # Redaction must not mutate the live memory.
+    assert memory.metadata["provenance"]
+    assert "the exact sentence" in memory.metadata["provenance"]
 
 
 def test_to_dict_without_provenance_is_empty_not_error(engine):
@@ -135,6 +154,9 @@ def test_cli_search_json_redacts_evidence(engine, capsys):
     assert "quote" not in prov.get("evidence", {})
     assert "url" not in prov.get("evidence", {})
     assert prov["evidence"]["span"] == "12-34"
+    # Full CLI payload carries no evidence secrets.
+    assert "the exact sentence" not in out
+    assert "https://example.test/evidence" not in out
 
 
 def test_cli_get_json_redacts_evidence(engine, capsys):
@@ -143,6 +165,8 @@ def test_cli_get_json_redacts_evidence(engine, capsys):
     prov = json.loads(out)["provenance"]
     assert prov["writer"] == "read-agent"
     assert "quote" not in prov.get("evidence", {})
+    assert "the exact sentence" not in out
+    assert "https://example.test/evidence" not in out
 
 
 # ── MCP ───────────────────────────────────────────────────────────────────────
@@ -156,6 +180,14 @@ def test_mcp_search_includes_provenance(engine):
     result = server.tool_memorius_search({"query": "provenance read probe", "vault": "p"})
     assert result["count"] >= 1
     assert result["results"][0]["provenance"]["writer"] == "read-agent"
+
+    redacted = server.tool_memorius_search(
+        {"query": "provenance read probe", "vault": "p", "redact_evidence": True}
+    )
+    payload = json.dumps(redacted)
+    assert "the exact sentence" not in payload
+    assert "https://example.test/evidence" not in payload
+    assert redacted["results"][0]["provenance"]["writer"] == "read-agent"
 
 
 def test_mcp_get_includes_provenance_and_redacts(engine):
@@ -175,6 +207,9 @@ def test_mcp_get_includes_provenance_and_redacts(engine):
     assert "quote" not in prov.get("evidence", {})
     assert "url" not in prov.get("evidence", {})
     assert prov["evidence"]["span"] == "12-34"
+    payload = json.dumps(redacted)
+    assert "the exact sentence" not in payload
+    assert "https://example.test/evidence" not in payload
 
 
 # ── REST ──────────────────────────────────────────────────────────────────────
@@ -218,6 +253,8 @@ def test_rest_search_includes_provenance_and_redacts(engine, rest_client):
     assert "quote" not in prov.get("evidence", {})
     assert "url" not in prov.get("evidence", {})
     assert prov["evidence"]["span"] == "12-34"
+    assert "the exact sentence" not in redacted.text
+    assert "https://example.test/evidence" not in redacted.text
 
 
 def test_rest_get_includes_provenance_and_redacts(engine, rest_client):
@@ -234,3 +271,5 @@ def test_rest_get_includes_provenance_and_redacts(engine, rest_client):
     prov = redacted.json()["provenance"]
     assert prov["writer"] == "read-agent"
     assert "quote" not in prov.get("evidence", {})
+    assert "the exact sentence" not in redacted.text
+    assert "https://example.test/evidence" not in redacted.text
