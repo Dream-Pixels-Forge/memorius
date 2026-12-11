@@ -20,7 +20,9 @@ class Memory:
     created_at: str = ""
     updated_at: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, redact_evidence: bool = False) -> dict[str, Any]:
+        from memorius.provenance import provenance_for_output
+
         d = {
             "id": self.id,
             "vault": self.vault,
@@ -29,6 +31,9 @@ class Memory:
             "note": self.note,
             "content": self.content,
             "metadata": self.metadata,
+            "provenance": provenance_for_output(
+                self.metadata, redact_evidence=redact_evidence
+            ),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }

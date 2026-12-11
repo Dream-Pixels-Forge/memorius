@@ -173,6 +173,13 @@ def _main():
     search_p.add_argument("--expand-graph", action="store_true", help="Also pull in 1-hop graph-linked memories (\"you also worked on X\")")
     search_p.add_argument("--rerank", action="store_true", help="Cross-encoder rerank results (requires memorius[ranker])")
     search_p.add_argument("--web", action="store_true", help="Fall back to web search if local recall is thin")
+    search_p.add_argument("--json", dest="output_json", action="store_true", help="Output as JSON")
+    search_p.add_argument(
+        "--redact-evidence",
+        dest="redact_evidence",
+        action="store_true",
+        help="Redact evidence quotes/URLs from provenance in the output",
+    )
 
     mine_p = subparsers.add_parser("mine", help="Mine memories from a transcript")
     mine_p.add_argument("file", nargs="?", default=None, help="Transcript file path")
@@ -273,6 +280,12 @@ def _main():
     get_p = subparsers.add_parser("get", help="Get a memory by ID")
     get_p.add_argument("memory_id", help="Memory UUID to retrieve")
     get_p.add_argument("--json", dest="output_json", action="store_true", help="Output as JSON")
+    get_p.add_argument(
+        "--redact-evidence",
+        dest="redact_evidence",
+        action="store_true",
+        help="Redact evidence quotes/URLs from provenance in the output",
+    )
 
     update_p = subparsers.add_parser("update", help="Update a memory's content or metadata")
     update_p.add_argument("memory_id", help="Memory UUID to update")
@@ -668,6 +681,15 @@ def cmd_search(engine, args, config):
         tags=getattr(args, "tag", None),
         rerank=getattr(args, "rerank", False),
     )
+    if getattr(args, "output_json", False):
+        redact = getattr(args, "redact_evidence", False)
+        out = []
+        for m in results:
+            d = m.to_dict(redact_evidence=redact)
+            d.pop("vector", None)
+            out.append(d)
+        print(json.dumps({"query": query, "count": len(results), "results": out}, indent=2))
+        return
     print(f'Search: "{query}"')
     if getattr(args, "expand_graph", False):
         print("(graph expansion: on)")
@@ -1432,7 +1454,7 @@ def cmd_get(engine, args, config):
         print(f"Error: memory not found: {memory_id}")
         return
     if getattr(args, "output_json", False):
-        d = mem.to_dict()
+        d = mem.to_dict(redact_evidence=getattr(args, "redact_evidence", False))
         d.pop("vector", None)
         print(json.dumps(d, indent=2))
     else:

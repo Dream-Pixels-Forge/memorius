@@ -33,6 +33,37 @@ def get_provenance(metadata: dict[str, Any] | None) -> dict[str, Any]:
     return {}
 
 
+def redact_provenance(
+    provenance: dict[str, Any] | None, *, redact_evidence: bool = False
+) -> dict[str, Any]:
+    """Return a copy of a provenance block, optionally stripping evidence.
+
+    When ``redact_evidence`` is true, ``evidence.quote`` and ``evidence.url``
+    are removed (other evidence keys such as ``span`` are kept). ``writer``,
+    ``method``, ``source`` and ``captured_at`` are always preserved.
+    """
+    block = dict(provenance or {})
+    if not redact_evidence:
+        return block
+    evidence = block.get("evidence")
+    if isinstance(evidence, dict):
+        cleaned = {k: v for k, v in evidence.items() if k not in ("quote", "url")}
+        if cleaned:
+            block["evidence"] = cleaned
+        else:
+            block.pop("evidence", None)
+    return block
+
+
+def provenance_for_output(
+    metadata: dict[str, Any] | None, *, redact_evidence: bool = False
+) -> dict[str, Any]:
+    """Parsed provenance for read surfaces (CLI/MCP/REST), with redaction."""
+    return redact_provenance(
+        get_provenance(metadata), redact_evidence=redact_evidence
+    )
+
+
 def resolve_writer(explicit: str | None = None, config: dict[str, Any] | None = None) -> str:
     """Resolve the writer identity.
 
