@@ -137,3 +137,135 @@ def test_mine_records_source(engine):
         assert prov["writer"] == "hook:pi"
         assert prov["source"]["type"] == "hook"
         assert prov["method"] == "mine"
+
+
+def test_legacy_record_without_provenance_still_loads(engine):
+    """Records created before provenance existed must keep working."""
+    import uuid
+
+    from memorius.models import Memory
+
+    legacy_id = str(uuid.uuid4())
+    content = "legacy record probe"
+    vector = engine._embed.embed([content])[0]
+    engine._vector_semantic.add(
+        Memory(
+            id=legacy_id,
+            vault="p",
+            shelf="default",
+            folder="default",
+            note="default",
+            content=content,
+            metadata={"legacy": True},
+            vector=vector,
+        )
+    )
+    engine._meta_semantic.track_memory(
+        legacy_id, "p", "default", "default", "default",
+        content, metadata={"legacy": True},
+    )
+
+    fetched = engine.get_memory(legacy_id)
+    assert fetched is not None
+    assert _prov(fetched) == {}
+    assert engine.search(content, vault="p")
+
+
+def test_hook_event_records_agent_name(engine, tmp_path):
+    """A real hook event must stamp writer=hook:<agent> and source.type=hook."""
+    from memorius.hooks.engine import HookAction, HookEngine
+    from memorius.hooks.models import HookEvent, HookEventType
+
+    transcript = tmp_path / "session.txt"
+    transcript.write_text("hook provenance probe content", encoding="utf-8")
+
+    hook_engine = HookEngine()
+    hook_engine._vault = engine
+    hook_engine.state_manager = type(hook_engine.state_manager)(tmp_path / "state")
+    event = HookEvent(
+        event_type=HookEventType.SESSION_STOP,
+        session_id="sess-42",
+        agent_name="pi",
+    )
+    action = HookAction(type="mine_dir", name="mine_session", config={})
+    result = hook_engine._execute_action(
+        action, event, {"transcript_dir": str(transcript)}
+    )
+    assert result["status"] == "done", result
+
+    results = engine.search("hook provenance probe content", vault="main", limit=1)
+    assert results, "hook did not store a memory"
+    prov = _prov(results[0])
+    assert prov["writer"] == "hook:pi"
+    assert prov["source"]["type"] == "hook"
+    assert prov["source"]["session_id"] == "sess-42"
+
+
+def test_cli_agent_flag_writer_key_and_evidence(engine):
+    from memorius.cli.main import cmd_store
+
+    args = argparse.Namespace(
+        content="cli agent provenance probe",
+        vault="p",
+        shelf="default",
+        folder="default",
+        note="default",
+        ttl=None,
+        agent="ci-agent",
+        writer_key="key-1",
+        evidence='{"quote": "from the build log"}',
+    )
+    cmd_store(engine, args, {})
+    results = engine.search("cli agent provenance probe", vault="p", limit=1)
+    prov = _prov(results[0])
+    assert prov["writer"] == "ci-agent"
+    assert prov["writer_key"] == "key-1"
+    assert prov["evidence"] == {"quote": "from the build log"}
+
+
+def test_mcp_store_records_writer_key_and_evidence(engine):
+    from memorius.mcp_server import McpServer
+
+    server = McpServer(engine)
+    result = server.tool_memorius_store(
+        {
+            "content": "mcp evidence probe",
+            "vault": "p",
+            "writer_key": "mcp-key",
+            "evidence": {"quote": "tool call output"},
+        }
+    )
+    prov = _prov(engine.get_memory(result["id"]))
+    assert prov["writer_key"] == "mcp-key"
+    assert prov["evidence"] == {"quote": "tool call output"}
+
+
+def test_rest_store_records_agent_headers_and_evidence(engine):
+    from fastapi.testclient import TestClient
+
+    from memorius.provenance import get_provenance
+    from memorius.rest_server import MemoriusAPI
+
+    os.environ["MEMORIUS_API_KEY"] = "test-key-0123456789abcdef"
+    try:
+        client = TestClient(MemoriusAPI(engine).create_app())
+        resp = client.post(
+            "/store",
+            json={
+                "content": "rest agent provenance probe",
+                "vault": "p",
+                "evidence": {"url": "https://example.test/incident"},
+            },
+            headers={
+                "Authorization": "Bearer test-key-0123456789abcdef",
+                "X-Agent-Name": "release-bot",
+                "X-Agent-Key": "rest-key",
+            },
+        )
+    finally:
+        os.environ.pop("MEMORIUS_API_KEY", None)
+    assert resp.status_code == 200, resp.text
+    prov = get_provenance(resp.json().get("metadata"))
+    assert prov["writer"] == "release-bot"
+    assert prov["writer_key"] == "rest-key"
+    assert prov["evidence"] == {"url": "https://example.test/incident"}

@@ -116,6 +116,8 @@ class McpServer:
                     "folder": {"type": "string", "description": "Folder name (default: default)"},
                     "note": {"type": "string", "description": "Note name (default: default)"},
                     "ttl_days": {"type": "number", "description": "Time-to-live in days; memory expires after N days"},
+                    "writer_key": {"type": "string", "description": "Optional writer key recorded in provenance"},
+                    "evidence": {"type": "object", "description": "Optional evidence object (quote/url/span) recorded in provenance"},
                 },
                 "required": ["content"],
             },
@@ -164,6 +166,8 @@ class McpServer:
                 "properties": {
                     "transcript": {"type": "string", "description": "Conversation transcript to mine"},
                     "vault": {"type": "string", "description": "Vault name (default: main)"},
+                    "writer_key": {"type": "string", "description": "Optional writer key recorded in provenance"},
+                    "evidence": {"type": "object", "description": "Optional evidence object (quote/url/span) recorded in provenance"},
                 },
                 "required": ["transcript"],
             },
@@ -649,8 +653,10 @@ class McpServer:
             note=note,
             ttl_days=args.get("ttl_days"),
             writer=self._writer_name(),
+            writer_key=args.get("writer_key"),
             method="store",
             source=self._source(),
+            evidence=args.get("evidence") if isinstance(args.get("evidence"), dict) else None,
         )
         return {"id": memory.id, "vault": memory.vault, "path": f"{memory.shelf}/{memory.folder}/{memory.note}"}
 
@@ -724,7 +730,9 @@ class McpServer:
             text=transcript,
             vault=vault,
             writer=self._writer_name(),
+            writer_key=args.get("writer_key"),
             source=self._source(),
+            evidence=args.get("evidence") if isinstance(args.get("evidence"), dict) else None,
         )
         return {"stored": len(memories), "memory_ids": [m.id for m in memories]}
 

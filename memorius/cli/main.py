@@ -155,6 +155,12 @@ def _main():
     store_p.add_argument("--note", default="default", help="Note name")
     store_p.add_argument("--ttl", type=int, default=None, metavar="DAYS",
                          help="Time-to-live in days; memory expires after N days")
+    store_p.add_argument("--agent", default=None,
+                         help="Writer identity to record (default: agent.name config, MEMORIUS_AGENT, or 'cli')")
+    store_p.add_argument("--writer-key", default=None,
+                         help="Optional writer key recorded in provenance")
+    store_p.add_argument("--evidence", default=None,
+                         help="Optional JSON object with evidence (quote/url/span) for this memory")
 
     search_p = subparsers.add_parser("search", help="Semantic search")
     search_p.add_argument("query", nargs="?", default=None, help="Search query")
@@ -172,6 +178,12 @@ def _main():
     mine_p.add_argument("file", nargs="?", default=None, help="Transcript file path")
     mine_p.add_argument("--vault", default="main", help="Vault name")
     mine_p.add_argument("--text", default=None, help="Transcript text (inline)")
+    mine_p.add_argument("--agent", default=None,
+                        help="Writer identity to record (default: agent.name config, MEMORIUS_AGENT, or 'cli')")
+    mine_p.add_argument("--writer-key", default=None,
+                        help="Optional writer key recorded in provenance")
+    mine_p.add_argument("--evidence", default=None,
+                        help="Optional JSON object with evidence (quote/url/span) for these memories")
 
     diary_p = subparsers.add_parser("diary", help="Write a diary entry")
     diary_p.add_argument("session_id", nargs="?", default=None, help="Session ID")
@@ -584,6 +596,30 @@ def cmd_status(engine, args, config):
         print("No diaries yet.")
 
 
+from memorius.provenance import resolve_writer
+
+
+def _cli_writer(args, config) -> str:
+    """Writer identity for CLI writes: --agent, agent.name config, env, or 'cli'."""
+    writer = resolve_writer(getattr(args, "agent", None), config)
+    return writer if writer != "unknown" else "cli"
+
+
+def _cli_evidence(args) -> dict | None:
+    raw = getattr(args, "evidence", None)
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        print("Error: --evidence must be valid JSON")
+        return None
+    if not isinstance(value, dict):
+        print("Error: --evidence must be a JSON object")
+        return None
+    return value
+
+
 def cmd_store(engine, args, config):
     """Store a memory. Reads from stdin if no content arg."""
     content = args.content
@@ -600,9 +636,11 @@ def cmd_store(engine, args, config):
         folder=args.folder,
         note=args.note,
         ttl_days=args.ttl,
-        writer="cli",
+        writer=_cli_writer(args, config),
+        writer_key=getattr(args, "writer_key", None),
         method="store",
         source={"type": "cli"},
+        evidence=_cli_evidence(args),
     )
     print(f"Stored: {memory.id}")
     print(f"  Path: {memory.vault}/{memory.shelf}/{memory.folder}/{memory.note}")
@@ -675,8 +713,10 @@ def cmd_mine(engine, args, config):
     memories = engine.mine(
         text=text,
         vault=args.vault,
-        writer="cli",
+        writer=_cli_writer(args, config),
+        writer_key=getattr(args, "writer_key", None),
         source={"type": "cli"},
+        evidence=_cli_evidence(args),
     )
     print(f"Mined {len(memories)} memories into {args.vault}/conversations/mined/transcript")
 
