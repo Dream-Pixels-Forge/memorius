@@ -73,8 +73,20 @@ jobs:
           # Chroma server, embeds chromadb through PersistentClient only, is
           # single-tenant, and never sets trust_remote_code. Re-evaluate when
           # chromadb publishes a fixed release.
+          # Ignored: orjson advisories PYSEC-2026-4403..4406 have no fixed
+          # release yet (3.13.0 is both latest and last-affected). orjson is
+          # a transitive chromadb dependency; memorius never imports or calls
+          # it directly, and every untrusted request body (REST/MCP) is parsed
+          # with the standard library JSON decoder. Chroma is embedded through
+          # PersistentClient (single-tenant, loopback, no HTTP server), so the
+          # attacker-controlled orjson.loads()/dumps() paths are not exposed.
+          # Re-evaluate as soon as orjson publishes a fix.
           python -m pip_audit --skip-editable \
             --ignore-vuln PYSEC-2026-311 \
             --ignore-vuln PYSEC-2026-3813 \
             --ignore-vuln PYSEC-2026-3814 \
-            --ignore-vuln PYSEC-2026-3815
+            --ignore-vuln PYSEC-2026-3815 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
