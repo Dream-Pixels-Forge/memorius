@@ -174,7 +174,9 @@ memorius doctor                             # health checks
 memorius consolidate --dry-run [--threshold 0.80] [--vault V]   # then rerun without --dry-run
 memorius prune --dry-run [--threshold 0.1]                       # soft-archives decayed memories
 memorius prune --delete --confirm                                # hard delete — explicit user request only
-memorius repair --dry-run [--reindex] [--vault V]                # fix vector/metadata drift
+memorius repair --dry-run [--reindex] [--vault V]                # review vector/metadata drift
+memorius repair --reindex [--vault V]                            # rebuild missing vectors; stop other writers first
+memorius repair --remove-orphans [--vault V]                     # permanent delete — explicit user request only; stop other writers first
 memorius delete <memory_id> --dry-run       # then: memorius delete <memory_id> --yes
 memorius export ./backup.json [--format json|markdown]           # do this before bulk destructive ops
 memorius import ./backup.json [--replace]
@@ -224,7 +226,7 @@ codex mcp add memorius -- memorius serve       # Codex CLI
 | `memorius_graph_stats`, `memorius_graph_export`, `memorius_contradictions` | | `graph …` |
 
 `*` = required. If `MEMORIUS_MCP_TOKEN` is set, the destructive tools (`delete`, `prune`,
-`consolidate`, `graph_export`) also need an `mcp_token` argument — ask the user for it; never guess.
+`consolidate`, `graph_export`, and `repair` with `remove_orphans: true`) also need an `mcp_token` argument — ask the user for it; never guess.
 
 ---
 

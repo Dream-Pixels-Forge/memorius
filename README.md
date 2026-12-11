@@ -127,7 +127,7 @@ memorius obsidian           [list|import|export]
 memorius export ./backup    [--format json|markdown]
 memorius import ./backup.json [--replace]
 memorius doctor             # 6 health checks
-memorius repair             [--reindex/--dry-run]
+memorius repair             [--reindex/--remove-orphans/--dry-run]
 memorius stats [--json]     # vault + memory + graph + doctor summary
 memorius status [--json]    # vault + embeddings + recent diaries
 memorius serve              # MCP server (stdio)

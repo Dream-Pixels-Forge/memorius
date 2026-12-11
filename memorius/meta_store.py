@@ -991,10 +991,10 @@ class SQLiteStore:
 
         Returns:
             List of dicts with keys id, vault, shelf, folder, note, content,
-            created_at, updated_at, archived.
+            metadata, created_at, updated_at, archived.
         """
-        sql = ("SELECT id, vault, shelf, folder, note, content, created_at, "
-               "updated_at, archived FROM memory_meta")
+        sql = ("SELECT id, vault, shelf, folder, note, content, metadata, "
+               "created_at, updated_at, archived FROM memory_meta")
         clauses, params = [], []
         if vault:
             clauses.append("vault = ?")

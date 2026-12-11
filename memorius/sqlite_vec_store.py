@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from memorius.embeddings import EmbeddingProvider
-from memorius.vector_store_base import VectorStore
+from memorius.vector_store_base import StoredRecord, VectorStore
 
 logger = logging.getLogger("memorius.vector.sqlite_vec")
 
@@ -290,6 +290,32 @@ class SqliteVecStore(VectorStore):
             "SELECT vault, shelf, COUNT(*) as cnt FROM memories GROUP BY vault, shelf"
         ).fetchall()
         return [{"vault": r["vault"], "shelf": r["shelf"], "count": r["cnt"]} for r in rows]
+
+    def list_records(self) -> list[StoredRecord]:
+        """See base class. A row has one place, so it always agrees with
+        itself. Rows without a vector count as missing."""
+        rows = self._lazy_conn().execute(
+            "SELECT id, vault, shelf FROM memories WHERE vector IS NOT NULL"
+        ).fetchall()
+        return [
+            StoredRecord(r["id"], r["vault"], r["shelf"], r["vault"], r["shelf"])
+            for r in rows
+        ]
+
+    def has_vector(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """See base class."""
+        return self._lazy_conn().execute(
+            "SELECT 1 FROM memories WHERE id = ? AND vault = ? AND shelf = ? "
+            "AND vector IS NOT NULL",
+            (memory_id, vault, shelf),
+        ).fetchone() is not None
+
+    def add_would_replace_elsewhere(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """See base class. Includes rows without a vector: they hold text."""
+        row = self._lazy_conn().execute(
+            "SELECT vault, shelf FROM memories WHERE id = ?", (memory_id,)
+        ).fetchone()
+        return row is not None and (row["vault"], row["shelf"]) != (vault, shelf)
 
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""
