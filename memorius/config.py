@@ -114,6 +114,9 @@ def _ensure_defaults(config: dict[str, Any]):
     vault_cfg.setdefault("default", "main")
     vault_cfg.setdefault("max_note_size", 1000)
 
+    agent_cfg = config.setdefault("agent", {})
+    agent_cfg.setdefault("name", "")
+
     retrieval = config.setdefault("retrieval", {})
     retrieval.setdefault("web_fallback", False)
     retrieval.setdefault("web_provider", "duckduckgo")

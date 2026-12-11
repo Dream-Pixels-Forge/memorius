@@ -1,0 +1,118 @@
+"""Provenance for memories — who wrote it, from where, how, with what evidence.
+
+Provenance is additive: it lives under the ``provenance`` key of a memory's
+metadata and never replaces caller-supplied metadata. Attribution only — this
+module does not authorize anything.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import UTC, datetime
+from typing import Any
+
+PROVENANCE_KEY = "provenance"
+
+
+def get_provenance(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Read the provenance block from metadata.
+
+    Provenance is stored as a JSON string because ChromaDB rejects nested
+    dict metadata values. A legacy dict is also accepted.
+    """
+    value = (metadata or {}).get(PROVENANCE_KEY)
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            parsed = json.loads(value)
+        except (ValueError, TypeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def resolve_writer(explicit: str | None = None, config: dict[str, Any] | None = None) -> str:
+    """Resolve the writer identity.
+
+    Order: explicit argument, config ``agent.name``, ``MEMORIUS_AGENT`` /
+    ``MEMORIUS_WRITER`` env vars, then ``"unknown"``.
+    """
+    if explicit:
+        return str(explicit)
+
+    agent = (config or {}).get("agent")
+    if isinstance(agent, dict) and agent.get("name"):
+        return str(agent["name"])
+    if isinstance(agent, str) and agent:
+        return agent
+
+    for var in ("MEMORIUS_AGENT", "MEMORIUS_WRITER"):
+        value = os.environ.get(var)
+        if value:
+            return value
+    return "unknown"
+
+
+def build_provenance(
+    *,
+    writer: str | None = None,
+    writer_key: str | None = None,
+    method: str = "store",
+    source: dict[str, Any] | None = None,
+    evidence: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a provenance block. Only known keys are emitted."""
+    source_block = dict(source) if isinstance(source, dict) else {}
+    if not source_block.get("type"):
+        source_block["type"] = "unknown"
+
+    provenance: dict[str, Any] = {
+        "writer": resolve_writer(writer, config),
+        "method": str(method or "store"),
+        "source": source_block,
+        "captured_at": datetime.now(UTC).isoformat(),
+    }
+    if writer_key:
+        provenance["writer_key"] = str(writer_key)
+    if isinstance(evidence, dict) and evidence:
+        provenance["evidence"] = dict(evidence)
+    return provenance
+
+
+def ensure_provenance(
+    metadata: dict[str, Any] | None,
+    *,
+    writer: str | None = None,
+    writer_key: str | None = None,
+    method: str = "store",
+    source: dict[str, Any] | None = None,
+    evidence: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return a metadata copy with ``provenance`` present.
+
+    An explicit, non-empty provenance provided by the caller is preserved
+    unchanged. Everything else gets a freshly built block.
+    """
+    merged = dict(metadata or {})
+    existing = merged.get(PROVENANCE_KEY)
+    if isinstance(existing, dict) and existing:
+        merged[PROVENANCE_KEY] = json.dumps(existing, sort_keys=True)
+        return merged
+    if isinstance(existing, str) and existing:
+        return merged
+    merged[PROVENANCE_KEY] = json.dumps(
+        build_provenance(
+            writer=writer,
+            writer_key=writer_key,
+            method=method,
+            source=source,
+            evidence=evidence,
+            config=config,
+        ),
+        sort_keys=True,
+    )
+    return merged

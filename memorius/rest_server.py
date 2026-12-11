@@ -122,6 +122,10 @@ class MemoriusAPI:
             from fastapi import FastAPI, Request
             from fastapi.middleware.cors import CORSMiddleware
             from fastapi.responses import JSONResponse
+            # ``from __future__ import annotations`` turns route annotations into
+            # strings. FastAPI resolves them against module globals, so expose
+            # Request there even though the dependency is imported lazily.
+            globals()["Request"] = Request
         except ImportError:
             raise ImportError(
                 "REST server requires extra dependencies. "
@@ -398,13 +402,20 @@ class MemoriusAPI:
             return {"status": "ok", "service": "memorius"}
 
         @app.post("/store")
-        async def store(payload: dict[str, Any]):
+        async def store(payload: dict[str, Any], request: Request):
             content = _validate_content(payload.get("content", ""))
             vault = _validate_name(payload.get("vault", "main"), "vault")
             shelf = _validate_name(payload.get("shelf", "default"), "shelf")
             folder = _validate_name(payload.get("folder", "default"), "folder")
             note = _validate_name(payload.get("note", "default"), "note")
             ttl_days = payload.get("ttl_days")
+            writer = (
+                request.headers.get("X-Agent-Name")
+                or payload.get("writer")
+                or "rest"
+            )
+            writer_key = request.headers.get("X-Agent-Key") or payload.get("writer_key")
+            evidence = payload.get("evidence") if isinstance(payload.get("evidence"), dict) else None
             
             # Start timing for operation
             time.time()
@@ -413,6 +424,11 @@ class MemoriusAPI:
                     content=content, vault=vault, shelf=shelf,
                     folder=folder, note=note, metadata=payload.get("metadata"),
                     ttl_days=ttl_days,
+                    writer=writer,
+                    writer_key=writer_key,
+                    method="store",
+                    source={"type": "rest"},
+                    evidence=evidence,
                 )
                 # Record successful store
                 if PROMETHEUS_AVAILABLE:
