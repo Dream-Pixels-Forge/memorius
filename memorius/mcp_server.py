@@ -138,6 +138,7 @@ class McpServer:
                     "expand_graph": {"type": "boolean", "description": "Also pull in 1-hop graph-linked memories (default: false). Off preserves the original search-only behavior; on augments with related memories.", "default": False},
                     "rerank": {"type": "boolean", "description": "Cross-encoder rerank results by relevance (requires memorius[ranker], default: false)", "default": False},
                     "cursor": {"type": "string", "description": "Cursor for pagination (timestamp of last item from previous page)"},
+                    "redact_evidence": {"type": "boolean", "description": "Redact provenance evidence quotes/URLs from results (default: false)", "default": False},
                 },
                 "required": ["query"],
             },
@@ -301,6 +302,7 @@ class McpServer:
                 "type": "object",
                 "properties": {
                     "memory_id": {"type": "string", "description": "Memory UUID"},
+                    "redact_evidence": {"type": "boolean", "description": "Redact provenance evidence quotes/URLs (default: false)", "default": False},
                 },
                 "required": ["memory_id"],
             },
@@ -693,10 +695,14 @@ class McpServer:
             rerank=rerank,
         )
         # Exclude vector from response — it's large and not useful to callers
+        redact = bool(args.get("redact_evidence", False))
         return {
             "query": query,
             "count": len(results),
-            "results": [{k: v for k, v in m.to_dict().items() if k != "vector"} for m in results],
+            "results": [
+                {k: v for k, v in m.to_dict(redact_evidence=redact).items() if k != "vector"}
+                for m in results
+            ],
         }
 
     def tool_memorius_diary_write(self, args: dict) -> dict:
@@ -895,7 +901,7 @@ class McpServer:
         mem = self._engine.get_memory(memory_id)
         if mem is None:
             return {"error": "Memory not found", "memory_id": memory_id}
-        d = mem.to_dict()
+        d = mem.to_dict(redact_evidence=bool(args.get("redact_evidence", False)))
         d.pop("vector", None)
         return d
 

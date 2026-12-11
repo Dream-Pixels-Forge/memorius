@@ -479,8 +479,9 @@ class MemoriusAPI:
                 if PROMETHEUS_AVAILABLE:
                     MEMORIUS_SEARCH_OPERATIONS_TOTAL.labels(result="success").inc()
                 out = []
+                redact = bool(payload.get("redact_evidence", False))
                 for m in results:
-                    d = m.to_dict()
+                    d = m.to_dict(redact_evidence=redact)
                     d.pop("vector", None)
                     out.append(d)
                 return {"query": query, "count": len(results), "results": out}
@@ -723,7 +724,7 @@ class MemoriusAPI:
             }
 
         @app.get("/memory/{memory_id}")
-        async def get_memory(memory_id: str):
+        async def get_memory(memory_id: str, redact_evidence: bool = False):
             from memorius.validation import validate_memory_id as _vid
             try:
                 memory_id = _vid(memory_id)
@@ -736,7 +737,7 @@ class MemoriusAPI:
                 mem = engine.get_memory(memory_id)
                 if mem is None:
                     raise HTTPException(status_code=404, detail="Memory not found")
-                d = mem.to_dict()
+                d = mem.to_dict(redact_evidence=redact_evidence)
                 d.pop("vector", None)
                 return d
             finally:
