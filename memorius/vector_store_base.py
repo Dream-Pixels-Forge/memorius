@@ -7,7 +7,31 @@ This enables swappable backends with a single API surface.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, NamedTuple
+
+
+class StoredRecord(NamedTuple):
+    """One stored copy of a memory.
+
+    ``vault``/``shelf`` say where the copy is stored. ``record_vault`` and
+    ``record_shelf`` come from the record itself. They can disagree: an old
+    migration put several vaults in one collection, and user metadata can
+    overwrite the record's values. Neither side can be trusted alone.
+    """
+
+    id: str
+    vault: str
+    shelf: str
+    record_vault: str | None
+    record_shelf: str | None
+
+    @property
+    def place(self) -> tuple[str, str]:
+        return (self.vault, self.shelf)
+
+    @property
+    def is_consistent(self) -> bool:
+        return self.place == (self.record_vault, self.record_shelf)
 
 
 class VectorStore(ABC):
@@ -39,6 +63,27 @@ class VectorStore(ABC):
     def get_collections(self) -> list[dict[str, str]]:
         """List all vault/shelf combos with counts."""
         ...
+
+    def list_records(self) -> list[StoredRecord]:
+        """List every stored copy of every memory, for repair.
+
+        Passing a copy's ``id``, ``vault`` and ``shelf`` to ``delete`` must
+        remove exactly that copy. Must raise, not skip, on unreadable data: a
+        partial listing would make healthy memories look missing.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support repair")
+
+    def has_vector(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """True if this ID has a vector at exactly (vault, shelf).
+
+        Must raise on read errors: repair treats False as missing.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support repair")
+
+    def add_would_replace_elsewhere(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """True if adding this ID at (vault, shelf) would overwrite a copy
+        stored somewhere else. Only backends with one row per ID can."""
+        return False
 
     @abstractmethod
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:

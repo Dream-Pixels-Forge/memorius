@@ -127,7 +127,7 @@ memorius obsidian           [list|import|export]
 memorius export ./backup    [--format json|markdown]
 memorius import ./backup.json [--replace]
 memorius doctor             # 6 health checks
-memorius repair             [--reindex/--dry-run]
+memorius repair             [--reindex/--remove-orphans/--dry-run]
 memorius stats [--json]     # vault + memory + graph + doctor summary
 memorius status [--json]    # vault + embeddings + recent diaries
 memorius serve              # MCP server (stdio)
@@ -167,6 +167,8 @@ The full docs live on the site — each concern on its own page:
 | [Architecture](https://dream-pixels-forge.github.io/memorius/architecture.html) | Search pipeline, embeddings, vector backends, graph, configuration |
 | [Agent Compatibility](https://dream-pixels-forge.github.io/memorius/agents.html) | Which agents, detection priority, how to plug in your own |
 | [Memory Engine](https://dream-pixels-forge.github.io/memorius/consolidation.html) | Decay, consolidation, pruning, fact-checking, reranking, doctor, repair |
+
+**Roadmap:** [`ROADMAP.md`](ROADMAP.md) — memory integrity (provenance, conflict visibility, supersession) and an honest list of what is not shipped yet.
 
 ---
 

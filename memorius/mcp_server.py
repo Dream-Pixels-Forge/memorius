@@ -31,6 +31,21 @@ from memorius.validation import (
 logger = logging.getLogger("memorius.mcp")
 
 
+def _bool_arg(args: dict, key: str, default: bool) -> bool:
+    """Read a boolean tool argument strictly.
+
+    ``bool()`` would turn the string ``"false"`` into True, so anything other
+    than a JSON boolean (or a missing/null value, which gives *default*) is
+    rejected with ValueError.
+    """
+    value = args.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{key} must be true or false")
+
+
 # ── Idempotency store for MCP destructive tools (H-02) ──
 class _McpIdempotencyStore:
     def __init__(self, ttl_seconds: int = 86400):
@@ -353,12 +368,14 @@ class McpServer:
         },
         {
             "name": "memorius_repair",
-            "description": "Reconcile the vector store with the metadata store — removes orphaned vectors (those with no matching memory_meta row) and optionally re-embeds missing vectors. Use dry_run to preview first. This is the remedy for doctor's vector_count_match drift warning.",
+            "description": "Report drift between the vector and metadata stores. Optionally re-embeds missing vectors (reindex) or permanently deletes orphaned vectors that have no memory_meta row (remove_orphans). Orphans may be valid old memories: use dry_run first, stop other writers and get the user's approval before removing them. Conflicts (records whose vault/shelf doesn't match where they are stored) are never deleted. This is the remedy for doctor's vector_count_match drift warning.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vault": {"type": "string", "description": "Restrict the repair to a single vault (default: all vaults)"},
-                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing (default: false)", "default": False},
+                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing. Stop other writers first (default: false)", "default": False},
+                    "remove_orphans": {"type": "boolean", "description": "Permanently delete orphaned vectors; needs mcp_token when MEMORIUS_MCP_TOKEN is set (default: false)", "default": False},
+                    "mcp_token": {"type": "string", "description": "Required for remove_orphans when MEMORIUS_MCP_TOKEN is set"},
                     "dry_run": {"type": "boolean", "description": "Preview changes without mutating the vector store (default: false)", "default": False},
                     "idempotency_key": {"type": "string", "description": "Idempotency key — repeat calls with same key return cached result"},
                 },
@@ -589,7 +606,10 @@ class McpServer:
         mcp_token = os.environ.get("MEMORIUS_MCP_TOKEN")
         if not mcp_token:
             return None  # auth not configured — open access
-        if tool_name not in self._MCP_DESTRUCTIVE_TOOLS:
+        removes_orphans = (
+            tool_name == "memorius_repair" and arguments.get("remove_orphans") is True
+        )
+        if tool_name not in self._MCP_DESTRUCTIVE_TOOLS and not removes_orphans:
             return None  # non-destructive tool — open access
         provided = arguments.get("mcp_token", "")
         if not hmac.compare_digest(str(provided).encode(), mcp_token.encode()):
@@ -678,8 +698,12 @@ class McpServer:
         shelf = _validate_name(raw_shelf, "shelf") if raw_shelf else None
         folder = _validate_name(raw_folder, "folder") if raw_folder else None
         note = _validate_name(raw_note, "note") if raw_note else None
-        expand_graph = bool(args.get("expand_graph", False))
-        rerank = bool(args.get("rerank", False))
+        try:
+            expand_graph = _bool_arg(args, "expand_graph", False)
+            rerank = _bool_arg(args, "rerank", False)
+            redact = _bool_arg(args, "redact_evidence", False)
+        except ValueError as e:
+            return {"error": str(e)}
         tags_in = args.get("tags")
         tags = [str(t) for t in tags_in] if isinstance(tags_in, list) and tags_in else None
 
@@ -695,7 +719,6 @@ class McpServer:
             rerank=rerank,
         )
         # Exclude vector from response — it's large and not useful to callers
-        redact = bool(args.get("redact_evidence", False))
         return {
             "query": query,
             "count": len(results),
@@ -896,12 +919,13 @@ class McpServer:
             return {"error": "memory_id is required"}
         try:
             memory_id = _validate_memory_id(memory_id)
+            redact = _bool_arg(args, "redact_evidence", False)
         except ValueError as e:
             return {"error": str(e)}
         mem = self._engine.get_memory(memory_id)
         if mem is None:
             return {"error": "Memory not found", "memory_id": memory_id}
-        d = mem.to_dict(redact_evidence=bool(args.get("redact_evidence", False)))
+        d = mem.to_dict(redact_evidence=redact)
         d.pop("vector", None)
         return d
 
@@ -942,8 +966,11 @@ class McpServer:
 
     def tool_memorius_prune(self, args: dict) -> dict:
         threshold = float(args.get("threshold", 0.1))
-        dry_run = bool(args.get("dry_run", True))
-        archive = bool(args.get("archive", True))
+        try:
+            dry_run = _bool_arg(args, "dry_run", True)
+            archive = _bool_arg(args, "archive", True)
+        except ValueError as e:
+            return {"error": str(e)}
         return self._engine.prune(threshold=threshold, dry_run=dry_run, archive=archive)
 
     def tool_memorius_doctor(self, args: dict) -> dict:
@@ -953,10 +980,19 @@ class McpServer:
     def tool_memorius_repair(self, args: dict) -> dict:
         raw_vault = args.get("vault")
         vault = _validate_name(raw_vault, "vault") if raw_vault else None
+        try:
+            reindex = _bool_arg(args, "reindex", False)
+            dry_run = _bool_arg(args, "dry_run", False)
+            # Only a literal true may delete; the token check in
+            # _check_mcp_auth relies on the same rule.
+            remove_orphans = _bool_arg(args, "remove_orphans", False)
+        except ValueError as e:
+            return {"error": str(e)}
         result = self._engine.repair(
             vault=vault,
-            reindex=bool(args.get("reindex", False)),
-            dry_run=bool(args.get("dry_run", False)),
+            reindex=reindex,
+            dry_run=dry_run,
+            remove_orphans=remove_orphans,
         )
         return result
 

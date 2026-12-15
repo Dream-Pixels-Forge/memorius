@@ -312,11 +312,17 @@ def _main():
 
     repair_p = subparsers.add_parser(
         "repair",
-        help="Reconcile vector store with metadata store — remove orphaned vectors, optionally re-embed missing ones",
+        help="Report vector/metadata drift — optionally re-embed missing vectors or remove orphaned ones",
     )
     repair_p.add_argument("--vault", default=None, help="Restrict the repair to a single vault")
     repair_p.add_argument("--reindex", action="store_true",
-                          help="Re-embed content for metadata rows whose vector is missing")
+                          help="Re-embed content for metadata rows whose vector is missing. "
+                               "Stop everything else using Memorius first")
+    repair_p.add_argument("--remove-orphans", action="store_true",
+                          help="Permanently delete vectors with no metadata row. These may be "
+                               "valid memories from very old versions: review with "
+                               "--dry-run --json, stop everything else using Memorius and "
+                               "back up the storage directory first")
     repair_p.add_argument("--dry-run", action="store_true",
                           help="Preview changes without touching the vector store")
     repair_p.add_argument("--backfill-provenance", action="store_true",
@@ -805,9 +811,21 @@ def cmd_ls(engine, args, config):
 
 def cmd_serve(engine, args, config):
     """Start the MCP server (stdio)."""
+    import faulthandler
+    import signal
+
     from memorius.mcp_server import McpServer
+
     server = McpServer(engine)
+    # A wedged server is otherwise undiagnosable: `kill -USR1 <pid>` now prints
+    # every thread's stack, so the next hang can be attributed instead of
+    # guessed at.
+    try:
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+    except (AttributeError, ValueError):  # Windows has no SIGUSR1; non-main thread
+        pass
     print("memorius MCP server starting (stdio)...", file=sys.stderr)
+    print("send SIGUSR1 to dump thread stacks", file=sys.stderr)
     server.run()
 
 
@@ -1593,6 +1611,7 @@ def cmd_repair(engine, args, config):
         vault=args.vault,
         reindex=args.reindex,
         dry_run=args.dry_run,
+        remove_orphans=args.remove_orphans,
     )
 
     if getattr(args, "output_json", False):
@@ -1604,17 +1623,30 @@ def cmd_repair(engine, args, config):
     print(f"  vector_count:      {result['vector_count']}")
     print(f"  orphans found:     {result['orphans_found']}")
     print(f"  orphans removed:   {result['orphans_removed']}")
+    print(f"  conflicts found:   {result['conflicts_found']}")
     print(f"  missing found:     {result['missing_found']}")
     print(f"  missing reindexed: {result['missing_reindexed']}")
 
     if result["dry_run"]:
-        print("\nDry run — no changes were made. Re-run without --dry-run to apply.")
-        if result["orphans_found"] or result["missing_found"]:
-            print("Tip: run `memorius repair` (without --dry-run) to apply the fix.")
+        print("\nDry run — no changes were made.")
     elif result["in_sync"]:
         print("\nIn sync — no drift detected.")
     else:
-        print(f"\nIn sync: {result['in_sync']}. Run `memorius doctor` to re-check.")
+        print("\nNot in sync.")
+    if result["missing_found"] > result["missing_reindexed"]:
+        if args.reindex and not result["dry_run"]:
+            print("Some vectors could not be rebuilt: the memory has no text, "
+                  "or see the warnings above.")
+        else:
+            print("Missing vectors: stop everything else using Memorius, then "
+                  "use --reindex to re-embed them.")
+    if result["orphans_found"] > result["orphans_removed"]:
+        print("Orphaned vectors may be valid old memories. Review them with "
+              "--dry-run --json, stop everything else using Memorius and back "
+              "up before using --remove-orphans.")
+    if result["conflicts_found"]:
+        print("Conflicting records may belong to another vault, so they are "
+              "never deleted. List them with --dry-run --json.")
 
 
 def cmd_list(engine, args, config):
