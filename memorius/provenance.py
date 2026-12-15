@@ -64,6 +64,66 @@ def provenance_for_output(
     )
 
 
+def _parse_metadata(value: Any) -> dict[str, Any]:
+    """Parse a metadata value that may be a dict or a JSON string."""
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str) and value:
+        try:
+            parsed = json.loads(value)
+        except (ValueError, TypeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def provenance_coverage(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Report how many memory_meta records carry a non-empty provenance block.
+
+    ``records`` are meta-store rows (``metadata`` may be a JSON string).
+    """
+    total = len(records)
+    with_provenance = 0
+    for record in records:
+        if get_provenance(_parse_metadata(record.get("metadata"))):
+            with_provenance += 1
+    missing = total - with_provenance
+    percentage = 100.0 if total == 0 else round(with_provenance / total * 100, 1)
+    return {
+        "total": total,
+        "with_provenance": with_provenance,
+        "missing": missing,
+        "percentage": percentage,
+    }
+
+
+def legacy_provenance(
+    metadata: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return a provenance block made complete for a legacy record.
+
+    Returns ``None`` when the existing block already has ``method`` and
+    ``source`` (nothing to do). A record without provenance gets
+    ``method=legacy`` and ``source.type=legacy`` but **never** a fabricated
+    ``writer``. A partial block only has its missing fields filled.
+    """
+    prov = get_provenance(_parse_metadata(metadata))
+    if not prov:
+        return {
+            "method": "legacy",
+            "source": {"type": "legacy"},
+            "captured_at": datetime.now(UTC).isoformat(),
+        }
+    changed = False
+    if not prov.get("method"):
+        prov["method"] = "legacy"
+        changed = True
+    if not prov.get("source"):
+        prov["source"] = {"type": "legacy"}
+        changed = True
+    return prov if changed else None
+
+
 def resolve_writer(explicit: str | None = None, config: dict[str, Any] | None = None) -> str:
     """Resolve the writer identity.
 

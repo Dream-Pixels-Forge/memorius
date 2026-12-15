@@ -11,6 +11,7 @@ Checks
 4. memory_meta row count matches Chroma vector count (drift detection)
 5. No Chroma collection name > 63 chars
 6. Graph table present and edge count > 0 when memory count > 10
+7. Provenance coverage across all memory records
 """
 
 from __future__ import annotations
@@ -76,6 +77,7 @@ def run_checks(engine=None) -> dict[str, Any]:
         _add("vector_count_match", "skip", "No engine provided")
         _add("collection_names", "skip", "No engine provided")
         _add("graph_health", "skip", "No engine provided")
+        _add("provenance_coverage", "skip", "No engine provided")
     else:
         # 4. Row count drift: memory_meta vs Chroma collections
         try:
@@ -119,6 +121,23 @@ def run_checks(engine=None) -> dict[str, Any]:
                 _add("graph_health", "ok", f"{edge_count} edges, {meta_count} memories")
         except Exception as exc:  # best-effort: graph health check failure — report but continue  # noqa: BLE001
             _add("graph_health", "fail", str(exc))
+
+        # 7. Provenance coverage
+        try:
+            cov = engine.provenance_coverage()
+            detail = (
+                f"{cov['percentage']}% ({cov['with_provenance']}/{cov['total']} records)"
+            )
+            if cov["missing"]:
+                _add(
+                    "provenance_coverage", "warn",
+                    f"{detail}; {cov['missing']} missing provenance — run "
+                    f"`memorius repair --backfill-provenance --dry-run` to review.",
+                )
+            else:
+                _add("provenance_coverage", "ok", detail)
+        except Exception as exc:  # best-effort: coverage check failure — report but continue  # noqa: BLE001
+            _add("provenance_coverage", "fail", str(exc))
 
     healthy = all(c["status"] in ("ok", "skip") for c in checks)
     lines = []

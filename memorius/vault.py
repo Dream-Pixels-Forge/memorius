@@ -713,6 +713,89 @@ class VaultEngine:
             result["archived_count"] = len(ids)
         return result
 
+    def provenance_coverage(self, vault: str | None = None) -> dict[str, Any]:
+        """Report how many records carry provenance.
+
+        Returns a dict with ``total``, ``with_provenance``, ``missing`` and
+        ``percentage`` (100.0 for an empty vault).
+        """
+        from memorius.provenance import provenance_coverage as _coverage
+
+        rows = self._meta.export_memories_meta()
+        if vault is not None:
+            rows = [r for r in rows if r.get("vault") == vault]
+        return _coverage(rows)
+
+    def backfill_provenance(self, vault: str | None = None,
+                            dry_run: bool = True) -> dict[str, Any]:
+        """Stamp ``method=legacy`` on records that lack provenance.
+
+        This is opt-in and idempotent. It never invents a writer: a record
+        with no provenance gets ``method=legacy`` + ``source.type=legacy``,
+        and a partial block only has its missing fields filled. Both the
+        metadata store and the vector metadata are updated so the backfilled
+        block is visible to ``get`` and ``search``.
+
+        Args:
+            vault: restrict the backfill to one vault.
+            dry_run: report what would change without writing.
+
+        Returns:
+            dict with ``total``, ``missing``, ``backfilled``, ``dry_run``,
+            ``coverage_before`` and ``coverage_after``.
+        """
+        from memorius.provenance import (
+            _parse_metadata,
+            get_provenance,
+            legacy_provenance,
+            provenance_coverage,
+        )
+
+        rows = self._meta.export_memories_meta()
+        if vault is not None:
+            rows = [r for r in rows if r.get("vault") == vault]
+        before = provenance_coverage(rows)
+
+        backfilled = 0
+        newly_provenanced = 0
+        for row in rows:
+            existing = _parse_metadata(row.get("metadata"))
+            had_provenance = bool(get_provenance(existing))
+            completed = legacy_provenance(existing)
+            if completed is None:
+                continue
+            backfilled += 1
+            if not had_provenance:
+                newly_provenanced += 1
+            if dry_run:
+                continue
+
+            metadata = dict(existing)
+            metadata["provenance"] = json.dumps(completed, sort_keys=True)
+            self._meta.update_memory_meta(
+                row["id"], metadata={"provenance": metadata["provenance"]}
+            )
+            # Mirror into vector metadata so reads see the backfill.
+            try:
+                mem = self._get_store_module_semantic().get(row["id"])
+                if mem is not None:
+                    mem.metadata = metadata
+                    self._vector.add(mem)
+            except Exception:  # best-effort: meta row is already updated
+                logger.debug("provenance backfill: vector update failed for %s", row["id"])
+
+        total = before["total"]
+        after_with = before["with_provenance"] + newly_provenanced
+        coverage_after = 100.0 if total == 0 else round(after_with / total * 100, 1)
+        return {
+            "total": total,
+            "missing": before["missing"],
+            "backfilled": backfilled,
+            "dry_run": dry_run,
+            "coverage_before": before["percentage"],
+            "coverage_after": coverage_after,
+        }
+
     def repair(self, vault: str | None = None, reindex: bool = False,
                dry_run: bool = False, remove_orphans: bool = False) -> dict[str, Any]:
         """Reconcile both vector stores with their metadata stores.
