@@ -14,10 +14,14 @@ from pathlib import Path
 from typing import Any, cast
 
 from memorius.embeddings import EmbeddingProvider
-from memorius.vector_store_base import VectorStore
+from memorius.vector_store_base import StoredRecord, VectorStore
 
 logger = logging.getLogger("memorius.vector")
 
+
+# Chroma binds one SQL variable per record when it reads metadata, and SQLite
+# allows 32,766, so larger collections must be read in pages.
+_LIST_PAGE_SIZE = 5000
 
 _ALLOWED_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 
@@ -60,6 +64,40 @@ class ChromaStore(VectorStore):
         self._config = config or {}
         self._client = None  # lazy
         self._collections: dict[str, Any] = {}
+
+    # Chroma keeps a segment reader (about four descriptors) per collection this
+    # process has read or written, and nothing in this class releases them:
+    # neither a cache bound, `clear_system_cache()`, nor rebuilding the client
+    # (measured — dropping the client while another one is created leaks a System
+    # and keeps every descriptor). Chroma 1.x therefore caps descriptors only by
+    # restarting the process, which is what `memorius serve` is for. The cache
+    # below is bounded for its own sake: it keeps Python object growth flat and
+    # gives a defined reopen path.
+    MAX_CACHED_COLLECTIONS = 64
+
+    def _cache_collection(self, name: str, col: Any) -> None:
+        """Remember an open collection, evicting the least recently added."""
+        self._collections.pop(name, None)  # re-insert so insertion order is recency
+        self._collections[name] = col
+        while len(self._collections) > self.MAX_CACHED_COLLECTIONS:
+            del self._collections[next(iter(self._collections))]
+
+    def _open_collection(self, name: str) -> Any | None:
+        """Return a cached collection, or open it by name.
+
+        Eviction is only safe because of this reopen: search and count used to
+        read the cache directly and skip a collection it did not hold, which
+        would have hidden results.
+        """
+        col = self._collections.get(name)
+        if col is not None:
+            return col
+        try:
+            col = self._lazy_client().get_collection(name)
+        except Exception:  # best-effort: a missing collection is a skip, not a crash  # noqa: BLE001
+            return None
+        self._cache_collection(name, col)
+        return col
 
     def _lazy_client(self):
         if self._client is not None:
@@ -117,7 +155,7 @@ class ChromaStore(VectorStore):
                 get_or_create=True,
                 metadata=metadata,
             )
-        self._collections[name] = col
+        self._cache_collection(name, col)
         return col
 
     def add(self, memory):
@@ -177,7 +215,7 @@ class ChromaStore(VectorStore):
         distances: list[float] = []
 
         for col_name in collections_to_search:
-            col = self._collections.get(col_name)
+            col = self._open_collection(col_name)
             if col is None:
                 continue
             col_q = col
@@ -234,24 +272,19 @@ class ChromaStore(VectorStore):
                 return []
             return [self._collection_name(vault, shelf)]
 
-        # The cache also holds collections opened one at a time (e.g. by
-        # add()), so a non-empty cache is not a complete one. Always list:
-        # another process may have created collections too.
-        self._load_all_collections()
+        # Names must come from ChromaDB, not from the cache: the cache is bounded
+        # and also only holds collections this process has touched, so reading it
+        # here would hide collections written by another process or evicted from
+        # the cache.
+        try:
+            names = [col.name for col in self._lazy_client().list_collections()]
+        except Exception:  # best-effort: fall back to whatever is cached  # noqa: BLE001
+            logger.debug("Failed to list collections from ChromaDB")
+            names = list(self._collections.keys())
         if vault:
             prefix = f"v{len(vault):03d}_{vault}_s"
-            return [n for n in self._collections if n.startswith(prefix)]
-        return list(self._collections.keys())
-
-    def _load_all_collections(self):
-        """Load all collections from ChromaDB into the in-memory cache."""
-        try:
-            client = self._lazy_client()
-            for col in client.list_collections():
-                if col.name not in self._collections:
-                    self._collections[col.name] = col
-        except Exception:  # best-effort: collection listing failure — search will lazy-load  # noqa: BLE001
-            logger.debug("Failed to load collections from ChromaDB")
+            return [n for n in names if n.startswith(prefix)]
+        return names
 
     def get_collections(self) -> list[dict[str, str]]:
         """List all collections (vault_shelf combos) with counts."""
@@ -274,11 +307,51 @@ class ChromaStore(VectorStore):
             result.append({"vault": vault, "shelf": shelf, "count": count})
         return result
 
+    def has_vector(self, memory_id: str, vault: str, shelf: str) -> bool:
+        """See base class. Doesn't use ``_collection``/``get_by_ids``, which
+        treat read errors as "not found"."""
+        name = self._collection_name(vault, shelf)
+        client = self._lazy_client()
+        if name not in {col.name for col in client.list_collections()}:
+            return False
+        return bool(client.get_collection(name).get(ids=[memory_id], include=[])["ids"])
+
+    def list_records(self) -> list[StoredRecord]:
+        """See base class. Legacy-named collections (no ``memorius_vault``)
+        are excluded: they may be a user's only copy of old memories."""
+        records: list[StoredRecord] = []
+        for col in self._lazy_client().list_collections():
+            label = col.metadata or {}
+            if "memorius_vault" not in label or "memorius_shelf" not in label:
+                continue
+            # IDs come from a single read, so writes between pages can't drop
+            # a record that was already there. Records added later are not
+            # listed; repair re-checks before calling anything missing. A
+            # record whose details are gone by its page gets none, so it
+            # can't be deleted as an orphan.
+            ids = col.get(include=[])["ids"]
+            details: dict[str, Any] = {}
+            for start in range(0, len(ids), _LIST_PAGE_SIZE):
+                res = col.get(
+                    ids=ids[start:start + _LIST_PAGE_SIZE], include=["metadatas"],
+                )
+                details.update(zip(res["ids"], res["metadatas"] or [], strict=True))
+            for mid in ids:
+                own = cast(dict[str, Any], details.get(mid) or {})
+                records.append(StoredRecord(
+                    mid,
+                    cast(str, label["memorius_vault"]),
+                    cast(str, label["memorius_shelf"]),
+                    own.get("vault"),
+                    own.get("shelf"),
+                ))
+        return records
+
     def count(self, vault: str | None = None, shelf: str | None = None) -> int:
         """Count memories."""
         total = 0
         for col_name in self._resolve_collections(vault, shelf):
-            col = self._collections.get(col_name)
+            col = self._open_collection(col_name)
             if col:
                 total += col.count()
         return total
@@ -371,7 +444,10 @@ class ChromaStore(VectorStore):
                 pass
             if self._migrate_single_collection(client, col, new_name, vault, shelf, count):
                 self._try_delete_old_collection(client, name)
-                self._collections[new_name] = self._collections.pop(name, None) or client.get_collection(new_name)
+                self._cache_collection(
+                    new_name,
+                    self._collections.pop(name, None) or client.get_collection(new_name),
+                )
                 migrated += 1
             else:
                 skipped += 1

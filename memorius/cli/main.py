@@ -155,6 +155,12 @@ def _main():
     store_p.add_argument("--note", default="default", help="Note name")
     store_p.add_argument("--ttl", type=int, default=None, metavar="DAYS",
                          help="Time-to-live in days; memory expires after N days")
+    store_p.add_argument("--agent", default=None,
+                         help="Writer identity to record (default: agent.name config, MEMORIUS_AGENT, or 'cli')")
+    store_p.add_argument("--writer-key", default=None,
+                         help="Optional writer key recorded in provenance")
+    store_p.add_argument("--evidence", default=None,
+                         help="Optional JSON object with evidence (quote/url/span) for this memory")
 
     search_p = subparsers.add_parser("search", help="Semantic search")
     search_p.add_argument("query", nargs="?", default=None, help="Search query")
@@ -167,11 +173,24 @@ def _main():
     search_p.add_argument("--expand-graph", action="store_true", help="Also pull in 1-hop graph-linked memories (\"you also worked on X\")")
     search_p.add_argument("--rerank", action="store_true", help="Cross-encoder rerank results (requires memorius[ranker])")
     search_p.add_argument("--web", action="store_true", help="Fall back to web search if local recall is thin")
+    search_p.add_argument("--json", dest="output_json", action="store_true", help="Output as JSON")
+    search_p.add_argument(
+        "--redact-evidence",
+        dest="redact_evidence",
+        action="store_true",
+        help="Redact evidence quotes/URLs from provenance in the output",
+    )
 
     mine_p = subparsers.add_parser("mine", help="Mine memories from a transcript")
     mine_p.add_argument("file", nargs="?", default=None, help="Transcript file path")
     mine_p.add_argument("--vault", default="main", help="Vault name")
     mine_p.add_argument("--text", default=None, help="Transcript text (inline)")
+    mine_p.add_argument("--agent", default=None,
+                        help="Writer identity to record (default: agent.name config, MEMORIUS_AGENT, or 'cli')")
+    mine_p.add_argument("--writer-key", default=None,
+                        help="Optional writer key recorded in provenance")
+    mine_p.add_argument("--evidence", default=None,
+                        help="Optional JSON object with evidence (quote/url/span) for these memories")
 
     diary_p = subparsers.add_parser("diary", help="Write a diary entry")
     diary_p.add_argument("session_id", nargs="?", default=None, help="Session ID")
@@ -261,6 +280,12 @@ def _main():
     get_p = subparsers.add_parser("get", help="Get a memory by ID")
     get_p.add_argument("memory_id", help="Memory UUID to retrieve")
     get_p.add_argument("--json", dest="output_json", action="store_true", help="Output as JSON")
+    get_p.add_argument(
+        "--redact-evidence",
+        dest="redact_evidence",
+        action="store_true",
+        help="Redact evidence quotes/URLs from provenance in the output",
+    )
 
     update_p = subparsers.add_parser("update", help="Update a memory's content or metadata")
     update_p.add_argument("memory_id", help="Memory UUID to update")
@@ -287,11 +312,17 @@ def _main():
 
     repair_p = subparsers.add_parser(
         "repair",
-        help="Reconcile vector store with metadata store — remove orphaned vectors, optionally re-embed missing ones",
+        help="Report vector/metadata drift — optionally re-embed missing vectors or remove orphaned ones",
     )
     repair_p.add_argument("--vault", default=None, help="Restrict the repair to a single vault")
     repair_p.add_argument("--reindex", action="store_true",
-                          help="Re-embed content for metadata rows whose vector is missing")
+                          help="Re-embed content for metadata rows whose vector is missing. "
+                               "Stop everything else using Memorius first")
+    repair_p.add_argument("--remove-orphans", action="store_true",
+                          help="Permanently delete vectors with no metadata row. These may be "
+                               "valid memories from very old versions: review with "
+                               "--dry-run --json, stop everything else using Memorius and "
+                               "back up the storage directory first")
     repair_p.add_argument("--dry-run", action="store_true",
                           help="Preview changes without touching the vector store")
     repair_p.add_argument("--json", dest="output_json", action="store_true",
@@ -584,6 +615,30 @@ def cmd_status(engine, args, config):
         print("No diaries yet.")
 
 
+from memorius.provenance import resolve_writer
+
+
+def _cli_writer(args, config) -> str:
+    """Writer identity for CLI writes: --agent, agent.name config, env, or 'cli'."""
+    writer = resolve_writer(getattr(args, "agent", None), config)
+    return writer if writer != "unknown" else "cli"
+
+
+def _cli_evidence(args) -> dict | None:
+    raw = getattr(args, "evidence", None)
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        print("Error: --evidence must be valid JSON")
+        return None
+    if not isinstance(value, dict):
+        print("Error: --evidence must be a JSON object")
+        return None
+    return value
+
+
 def cmd_store(engine, args, config):
     """Store a memory. Reads from stdin if no content arg."""
     content = args.content
@@ -600,6 +655,11 @@ def cmd_store(engine, args, config):
         folder=args.folder,
         note=args.note,
         ttl_days=args.ttl,
+        writer=_cli_writer(args, config),
+        writer_key=getattr(args, "writer_key", None),
+        method="store",
+        source={"type": "cli"},
+        evidence=_cli_evidence(args),
     )
     print(f"Stored: {memory.id}")
     print(f"  Path: {memory.vault}/{memory.shelf}/{memory.folder}/{memory.note}")
@@ -627,6 +687,15 @@ def cmd_search(engine, args, config):
         tags=getattr(args, "tag", None),
         rerank=getattr(args, "rerank", False),
     )
+    if getattr(args, "output_json", False):
+        redact = getattr(args, "redact_evidence", False)
+        out = []
+        for m in results:
+            d = m.to_dict(redact_evidence=redact)
+            d.pop("vector", None)
+            out.append(d)
+        print(json.dumps({"query": query, "count": len(results), "results": out}, indent=2))
+        return
     print(f'Search: "{query}"')
     if getattr(args, "expand_graph", False):
         print("(graph expansion: on)")
@@ -672,6 +741,10 @@ def cmd_mine(engine, args, config):
     memories = engine.mine(
         text=text,
         vault=args.vault,
+        writer=_cli_writer(args, config),
+        writer_key=getattr(args, "writer_key", None),
+        source={"type": "cli"},
+        evidence=_cli_evidence(args),
     )
     print(f"Mined {len(memories)} memories into {args.vault}/conversations/mined/transcript")
 
@@ -736,9 +809,21 @@ def cmd_ls(engine, args, config):
 
 def cmd_serve(engine, args, config):
     """Start the MCP server (stdio)."""
+    import faulthandler
+    import signal
+
     from memorius.mcp_server import McpServer
+
     server = McpServer(engine)
+    # A wedged server is otherwise undiagnosable: `kill -USR1 <pid>` now prints
+    # every thread's stack, so the next hang can be attributed instead of
+    # guessed at.
+    try:
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+    except (AttributeError, ValueError):  # Windows has no SIGUSR1; non-main thread
+        pass
     print("memorius MCP server starting (stdio)...", file=sys.stderr)
+    print("send SIGUSR1 to dump thread stacks", file=sys.stderr)
     server.run()
 
 
@@ -1387,7 +1472,7 @@ def cmd_get(engine, args, config):
         print(f"Error: memory not found: {memory_id}")
         return
     if getattr(args, "output_json", False):
-        d = mem.to_dict()
+        d = mem.to_dict(redact_evidence=getattr(args, "redact_evidence", False))
         d.pop("vector", None)
         print(json.dumps(d, indent=2))
     else:
@@ -1506,6 +1591,7 @@ def cmd_repair(engine, args, config):
         vault=args.vault,
         reindex=args.reindex,
         dry_run=args.dry_run,
+        remove_orphans=args.remove_orphans,
     )
 
     if getattr(args, "output_json", False):
@@ -1517,17 +1603,30 @@ def cmd_repair(engine, args, config):
     print(f"  vector_count:      {result['vector_count']}")
     print(f"  orphans found:     {result['orphans_found']}")
     print(f"  orphans removed:   {result['orphans_removed']}")
+    print(f"  conflicts found:   {result['conflicts_found']}")
     print(f"  missing found:     {result['missing_found']}")
     print(f"  missing reindexed: {result['missing_reindexed']}")
 
     if result["dry_run"]:
-        print("\nDry run — no changes were made. Re-run without --dry-run to apply.")
-        if result["orphans_found"] or result["missing_found"]:
-            print("Tip: run `memorius repair` (without --dry-run) to apply the fix.")
+        print("\nDry run — no changes were made.")
     elif result["in_sync"]:
         print("\nIn sync — no drift detected.")
     else:
-        print(f"\nIn sync: {result['in_sync']}. Run `memorius doctor` to re-check.")
+        print("\nNot in sync.")
+    if result["missing_found"] > result["missing_reindexed"]:
+        if args.reindex and not result["dry_run"]:
+            print("Some vectors could not be rebuilt: the memory has no text, "
+                  "or see the warnings above.")
+        else:
+            print("Missing vectors: stop everything else using Memorius, then "
+                  "use --reindex to re-embed them.")
+    if result["orphans_found"] > result["orphans_removed"]:
+        print("Orphaned vectors may be valid old memories. Review them with "
+              "--dry-run --json, stop everything else using Memorius and back "
+              "up before using --remove-orphans.")
+    if result["conflicts_found"]:
+        print("Conflicting records may belong to another vault, so they are "
+              "never deleted. List them with --dry-run --json.")
 
 
 def cmd_list(engine, args, config):

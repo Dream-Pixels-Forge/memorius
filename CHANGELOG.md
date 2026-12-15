@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Fixed
+- **Search and count no longer depend on the collection cache.** `ChromaStore`
+  resolved collection names from its in-memory cache, so a collection it had not
+  opened — one written by another process, or evicted once the cache is bounded —
+  was invisible to unfiltered `search()` and `count()`. Names now come from
+  ChromaDB and an evicted collection is reopened on use, so bounding the cache
+  cannot change results.
+- **A hung `memorius serve` can be diagnosed.** The server registers `SIGUSR1`,
+  so `kill -USR1 <pid>` dumps every thread's stack. A day-long server had stopped
+  answering writes while reads still worked, and there was no way to see where it
+  was stuck; the next occurrence will say.
 - **Long sessions no longer crash.** `SQLiteStore` called a cleanup method that
   was never implemented on every 100th statement, which broke search on both
   storage backends. The unused idle-connection tracking is removed.
@@ -14,12 +24,34 @@
   episodic store (mined transcripts) and lost each memory's archived status.
   Both formats now cover both stores, and JSON import restores memories,
   hierarchy and graph edges to the store they came from.
+- **Repair no longer deletes other vaults' vectors.** `repair --vault X`
+  treated every memory outside `X` as orphaned and deleted its vector. If you
+  ran it, back up the storage directory, then use this version's
+  `memorius repair --reindex` to rebuild missing vectors with their metadata.
+- **Repair never deletes records whose vault is unclear.** Older migrations
+  could put several vaults (such as `Work` and `work`) in one collection.
+  Records that don't match their collection's vault and shelf are listed as
+  conflicts when you repair all vaults. A memory stored in the wrong
+  collection now counts as missing, and `--reindex` adds it to the right one.
+  sqlite-vec holds one row per ID, so there `--reindex` logs a warning and
+  leaves the misplaced row unchanged.
+- **Repair checks again before acting.** A memory stored or deleted while
+  repair runs is no longer reported as missing, and `--reindex` checks for
+  edits and deletes just before each write. A small timing risk remains, so
+  stop other Memorius processes before using `--reindex` or
+  `--remove-orphans`.
+- **Repair covers both stores and both backends.** It skipped mined memories,
+  lost metadata with `--reindex` and crashed on sqlite-vec. It also ignores
+  old-style collections, which may be the only copy of old memories.
 
 ### Changed
 - **JSON backup format is now schema v2**, with `store` labels and `archived`
   status. v1 backups still import, into the semantic store. Older Memorius
   releases refuse v2 files. Re-export any backups made by older releases:
   they don't contain mined memories.
+- **Repair only reports orphaned vectors by default.** Some are valid memories
+  from very old versions. Deleting them now needs `--remove-orphans` (MCP:
+  `remove_orphans: true`, plus the token if `MEMORIUS_MCP_TOKEN` is set).
 
 ## v0.9.11 (2026-11-26)
 

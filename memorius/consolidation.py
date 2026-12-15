@@ -371,6 +371,8 @@ def consolidate(
             folder=insight["folder"],
             note=insight["note"],
             metadata=insight["metadata"],
+            method="consolidation",
+            source={"type": "consolidation"},
         )
         result.memories_merged += 1
         result.insights_extracted += 1

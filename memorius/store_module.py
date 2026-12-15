@@ -22,6 +22,7 @@ from typing import Any
 
 from memorius.meta_store import SQLiteStore
 from memorius.models import Memory
+from memorius.provenance import ensure_provenance
 from memorius.utils import safe_parse_json
 from memorius.validation import validate_memory_id, validate_name
 from memorius.vector_store_base import VectorStore
@@ -59,6 +60,13 @@ class StoreModule:
         metadata: dict[str, Any] | None = None,
         ttl_days: int | None = None,
         _vector: list[float] | None = None,
+        *,
+        writer: str | None = None,
+        writer_key: str | None = None,
+        method: str = "store",
+        source: dict[str, Any] | None = None,
+        evidence: dict[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
     ) -> Memory:
         """Store a memory in the vault.
 
@@ -68,13 +76,23 @@ class StoreModule:
                 of access count. Stored as ``expires_at`` ISO timestamp in
                 metadata.
             _vector: pre-computed embedding vector (internal use for batch ops).
+            writer/method/source/evidence: provenance for this record. A caller
+                that already supplied ``metadata["provenance"]`` wins.
         """
         vault = validate_name(vault, "vault")
         shelf = validate_name(shelf, "shelf")
         folder = validate_name(folder, "folder")
         note = validate_name(note, "note")
 
-        merged_metadata = dict(metadata or {})
+        merged_metadata = ensure_provenance(
+            metadata,
+            writer=writer,
+            writer_key=writer_key,
+            method=method,
+            source=source,
+            evidence=evidence,
+            config=config,
+        )
         if ttl_days is not None and ttl_days >= 0:
             expires_at = (datetime.now(UTC) + timedelta(days=ttl_days)).isoformat()
             merged_metadata["expires_at"] = expires_at

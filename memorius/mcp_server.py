@@ -82,6 +82,19 @@ class McpServer:
 
     def __init__(self, engine):
         self._engine = engine
+        self._client_info: dict = {}
+
+    def _writer_name(self) -> str:
+        client_info = getattr(self, "_client_info", {}) or {}
+        name = client_info.get("name")
+        return str(name) if name else "mcp"
+
+    def _source(self) -> dict:
+        client_info = getattr(self, "_client_info", {}) or {}
+        source = {"type": "mcp", "client": self._writer_name()}
+        if client_info.get("version"):
+            source["client_version"] = str(client_info["version"])
+        return source
 
     # ── Tool definitions ──
 
@@ -103,6 +116,8 @@ class McpServer:
                     "folder": {"type": "string", "description": "Folder name (default: default)"},
                     "note": {"type": "string", "description": "Note name (default: default)"},
                     "ttl_days": {"type": "number", "description": "Time-to-live in days; memory expires after N days"},
+                    "writer_key": {"type": "string", "description": "Optional writer key recorded in provenance"},
+                    "evidence": {"type": "object", "description": "Optional evidence object (quote/url/span) recorded in provenance"},
                 },
                 "required": ["content"],
             },
@@ -123,6 +138,7 @@ class McpServer:
                     "expand_graph": {"type": "boolean", "description": "Also pull in 1-hop graph-linked memories (default: false). Off preserves the original search-only behavior; on augments with related memories.", "default": False},
                     "rerank": {"type": "boolean", "description": "Cross-encoder rerank results by relevance (requires memorius[ranker], default: false)", "default": False},
                     "cursor": {"type": "string", "description": "Cursor for pagination (timestamp of last item from previous page)"},
+                    "redact_evidence": {"type": "boolean", "description": "Redact provenance evidence quotes/URLs from results (default: false)", "default": False},
                 },
                 "required": ["query"],
             },
@@ -151,6 +167,8 @@ class McpServer:
                 "properties": {
                     "transcript": {"type": "string", "description": "Conversation transcript to mine"},
                     "vault": {"type": "string", "description": "Vault name (default: main)"},
+                    "writer_key": {"type": "string", "description": "Optional writer key recorded in provenance"},
+                    "evidence": {"type": "object", "description": "Optional evidence object (quote/url/span) recorded in provenance"},
                 },
                 "required": ["transcript"],
             },
@@ -284,6 +302,7 @@ class McpServer:
                 "type": "object",
                 "properties": {
                     "memory_id": {"type": "string", "description": "Memory UUID"},
+                    "redact_evidence": {"type": "boolean", "description": "Redact provenance evidence quotes/URLs (default: false)", "default": False},
                 },
                 "required": ["memory_id"],
             },
@@ -334,12 +353,14 @@ class McpServer:
         },
         {
             "name": "memorius_repair",
-            "description": "Reconcile the vector store with the metadata store — removes orphaned vectors (those with no matching memory_meta row) and optionally re-embeds missing vectors. Use dry_run to preview first. This is the remedy for doctor's vector_count_match drift warning.",
+            "description": "Report drift between the vector and metadata stores. Optionally re-embeds missing vectors (reindex) or permanently deletes orphaned vectors that have no memory_meta row (remove_orphans). Orphans may be valid old memories: use dry_run first, stop other writers and get the user's approval before removing them. Conflicts (records whose vault/shelf doesn't match where they are stored) are never deleted. This is the remedy for doctor's vector_count_match drift warning.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vault": {"type": "string", "description": "Restrict the repair to a single vault (default: all vaults)"},
-                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing (default: false)", "default": False},
+                    "reindex": {"type": "boolean", "description": "Re-embed content for metadata rows whose vector is missing. Stop other writers first (default: false)", "default": False},
+                    "remove_orphans": {"type": "boolean", "description": "Permanently delete orphaned vectors; needs mcp_token when MEMORIUS_MCP_TOKEN is set (default: false)", "default": False},
+                    "mcp_token": {"type": "string", "description": "Required for remove_orphans when MEMORIUS_MCP_TOKEN is set"},
                     "dry_run": {"type": "boolean", "description": "Preview changes without mutating the vector store (default: false)", "default": False},
                     "idempotency_key": {"type": "string", "description": "Idempotency key — repeat calls with same key return cached result"},
                 },
@@ -528,7 +549,7 @@ class McpServer:
         method = msg.get("method", "")
 
         if method == "initialize":
-            return self._handle_initialize(msg_id)
+            return self._handle_initialize(msg_id, msg.get("params", {}))
         elif method == "notifications/initialized":
             return None
         elif method == "tools/list":
@@ -538,7 +559,10 @@ class McpServer:
         else:
             return self._make_error(msg_id, -32601, f"Method not found: {method}")
 
-    def _handle_initialize(self, msg_id):
+    def _handle_initialize(self, msg_id, params: dict | None = None):
+        client_info = (params or {}).get("clientInfo")
+        if isinstance(client_info, dict):
+            self._client_info = client_info
         return self._make_response(msg_id, {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
@@ -567,7 +591,10 @@ class McpServer:
         mcp_token = os.environ.get("MEMORIUS_MCP_TOKEN")
         if not mcp_token:
             return None  # auth not configured — open access
-        if tool_name not in self._MCP_DESTRUCTIVE_TOOLS:
+        removes_orphans = (
+            tool_name == "memorius_repair" and arguments.get("remove_orphans") is True
+        )
+        if tool_name not in self._MCP_DESTRUCTIVE_TOOLS and not removes_orphans:
             return None  # non-destructive tool — open access
         provided = arguments.get("mcp_token", "")
         if not hmac.compare_digest(str(provided).encode(), mcp_token.encode()):
@@ -632,6 +659,11 @@ class McpServer:
             folder=folder,
             note=note,
             ttl_days=args.get("ttl_days"),
+            writer=self._writer_name(),
+            writer_key=args.get("writer_key"),
+            method="store",
+            source=self._source(),
+            evidence=args.get("evidence") if isinstance(args.get("evidence"), dict) else None,
         )
         return {"id": memory.id, "vault": memory.vault, "path": f"{memory.shelf}/{memory.folder}/{memory.note}"}
 
@@ -668,10 +700,14 @@ class McpServer:
             rerank=rerank,
         )
         # Exclude vector from response — it's large and not useful to callers
+        redact = bool(args.get("redact_evidence", False))
         return {
             "query": query,
             "count": len(results),
-            "results": [{k: v for k, v in m.to_dict().items() if k != "vector"} for m in results],
+            "results": [
+                {k: v for k, v in m.to_dict(redact_evidence=redact).items() if k != "vector"}
+                for m in results
+            ],
         }
 
     def tool_memorius_diary_write(self, args: dict) -> dict:
@@ -704,6 +740,10 @@ class McpServer:
         memories = self._engine.mine(
             text=transcript,
             vault=vault,
+            writer=self._writer_name(),
+            writer_key=args.get("writer_key"),
+            source=self._source(),
+            evidence=args.get("evidence") if isinstance(args.get("evidence"), dict) else None,
         )
         return {"stored": len(memories), "memory_ids": [m.id for m in memories]}
 
@@ -866,7 +906,7 @@ class McpServer:
         mem = self._engine.get_memory(memory_id)
         if mem is None:
             return {"error": "Memory not found", "memory_id": memory_id}
-        d = mem.to_dict()
+        d = mem.to_dict(redact_evidence=bool(args.get("redact_evidence", False)))
         d.pop("vector", None)
         return d
 
@@ -922,6 +962,8 @@ class McpServer:
             vault=vault,
             reindex=bool(args.get("reindex", False)),
             dry_run=bool(args.get("dry_run", False)),
+            # Only a literal true may delete: bool("false") is True.
+            remove_orphans=args.get("remove_orphans") is True,
         )
         return result
 
