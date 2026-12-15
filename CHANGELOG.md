@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Fixed
+- **Search and count no longer depend on the collection cache.** `ChromaStore`
+  resolved collection names from its in-memory cache, so a collection it had not
+  opened — one written by another process, or evicted once the cache is bounded —
+  was invisible to unfiltered `search()` and `count()`. Names now come from
+  ChromaDB and an evicted collection is reopened on use, so bounding the cache
+  cannot change results.
+- **A hung `memorius serve` can be diagnosed.** The server registers `SIGUSR1`,
+  so `kill -USR1 <pid>` dumps every thread's stack. A day-long server had stopped
+  answering writes while reads still worked, and there was no way to see where it
+  was stuck; the next occurrence will say.
 - **Long sessions no longer crash.** `SQLiteStore` called a cleanup method that
   was never implemented on every 100th statement, which broke search on both
   storage backends. The unused idle-connection tracking is removed.

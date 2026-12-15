@@ -20,7 +20,21 @@ class Memory:
     created_at: str = ""
     updated_at: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, redact_evidence: bool = False) -> dict[str, Any]:
+        import json
+
+        from memorius.provenance import provenance_for_output
+
+        metadata = self.metadata
+        if redact_evidence:
+            # Do not mutate the live memory: redact the convenience block and
+            # the raw JSON string echoed under ``metadata``.
+            metadata = dict(self.metadata or {})
+            if "provenance" in metadata:
+                metadata["provenance"] = json.dumps(
+                    provenance_for_output(self.metadata, redact_evidence=True),
+                    sort_keys=True,
+                )
         d = {
             "id": self.id,
             "vault": self.vault,
@@ -28,7 +42,10 @@ class Memory:
             "folder": self.folder,
             "note": self.note,
             "content": self.content,
-            "metadata": self.metadata,
+            "metadata": metadata,
+            "provenance": provenance_for_output(
+                metadata, redact_evidence=False
+            ),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }

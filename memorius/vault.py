@@ -224,7 +224,11 @@ class VaultEngine:
               folder: str = "default", note: str = "default",
               metadata: dict[str, Any] | None = None,
               ttl_days: int | None = None,
-              _vector: list[float] | None = None) -> Memory:
+              _vector: list[float] | None = None,
+              *, writer: str | None = None, writer_key: str | None = None,
+              method: str = "store",
+              source: dict[str, Any] | None = None,
+              evidence: dict[str, Any] | None = None) -> Memory:
         """Store a memory in the vault.
 
         Args:
@@ -233,12 +237,15 @@ class VaultEngine:
                 of access count. Stored as ``expires_at`` ISO timestamp in
                 metadata.
             _vector: pre-computed embedding vector (internal use for batch ops).
+            writer/method/source/evidence: provenance for this record.
         """
         # Route to appropriate store based on memory origin
         store_module = self._get_store_module_for_memory(shelf, folder, note)
         return store_module.store(
             content, vault=vault, shelf=shelf, folder=folder, note=note,
             metadata=metadata, ttl_days=ttl_days, _vector=_vector,
+            writer=writer, writer_key=writer_key, method=method,
+            source=source, evidence=evidence, config=self._config,
         )
 
     def search(self, query: str, vault: str | None = None,
@@ -481,7 +488,10 @@ class VaultEngine:
         return semantic_module.delete(memory_id, vault=vault, shelf=shelf, dry_run=dry_run)
 
     def mine(self, text: str, vault: str = "main", shelf: str = "conversations",
-             folder: str = "mined", note: str = "transcript") -> list[Memory]:
+             folder: str = "mined", note: str = "transcript",
+             *, writer: str | None = None, writer_key: str | None = None,
+             source: dict[str, Any] | None = None,
+             evidence: dict[str, Any] | None = None) -> list[Memory]:
         """Extract memories from a transcript by splitting into chunks.
 
         Uses batch embedding — all chunks are embedded in a single call
@@ -498,7 +508,8 @@ class VaultEngine:
         memories = []
         for chunk, vec in zip(chunks, vectors):
             m = self.store(chunk, vault=vault, shelf=shelf, folder=folder, note=note,
-                          _vector=vec)
+                          _vector=vec, writer=writer, writer_key=writer_key,
+                          method="mine", source=source, evidence=evidence)
             memories.append(m)
         return memories
 
@@ -576,7 +587,9 @@ class VaultEngine:
         stored = []
         for item in format_for_storage(extracted):
             mem = self.store(item["content"], vault=vault, shelf=shelf,
-                           metadata=item["metadata"])
+                           metadata=item["metadata"],
+                           method="extract",
+                           source={"type": "extract"})
             stored.append(mem)
         return stored
 
@@ -890,6 +903,8 @@ class VaultEngine:
             folder=folder,
             note=note,
             metadata=metadata,
+            method="learning",
+            source={"type": "learning"},
         )
 
     def recall_learnings(

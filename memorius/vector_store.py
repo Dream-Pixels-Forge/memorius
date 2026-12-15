@@ -61,6 +61,40 @@ class ChromaStore(VectorStore):
         self._client = None  # lazy
         self._collections: dict[str, Any] = {}
 
+    # Chroma keeps a segment reader (about four descriptors) per collection this
+    # process has read or written, and nothing in this class releases them:
+    # neither a cache bound, `clear_system_cache()`, nor rebuilding the client
+    # (measured — dropping the client while another one is created leaks a System
+    # and keeps every descriptor). Chroma 1.x therefore caps descriptors only by
+    # restarting the process, which is what `memorius serve` is for. The cache
+    # below is bounded for its own sake: it keeps Python object growth flat and
+    # gives a defined reopen path.
+    MAX_CACHED_COLLECTIONS = 64
+
+    def _cache_collection(self, name: str, col: Any) -> None:
+        """Remember an open collection, evicting the least recently added."""
+        self._collections.pop(name, None)  # re-insert so insertion order is recency
+        self._collections[name] = col
+        while len(self._collections) > self.MAX_CACHED_COLLECTIONS:
+            del self._collections[next(iter(self._collections))]
+
+    def _open_collection(self, name: str) -> Any | None:
+        """Return a cached collection, or open it by name.
+
+        Eviction is only safe because of this reopen: search and count used to
+        read the cache directly and skip a collection it did not hold, which
+        would have hidden results.
+        """
+        col = self._collections.get(name)
+        if col is not None:
+            return col
+        try:
+            col = self._lazy_client().get_collection(name)
+        except Exception:  # best-effort: a missing collection is a skip, not a crash  # noqa: BLE001
+            return None
+        self._cache_collection(name, col)
+        return col
+
     def _lazy_client(self):
         if self._client is not None:
             return self._client
@@ -117,7 +151,7 @@ class ChromaStore(VectorStore):
                 get_or_create=True,
                 metadata=metadata,
             )
-        self._collections[name] = col
+        self._cache_collection(name, col)
         return col
 
     def add(self, memory):
@@ -177,7 +211,7 @@ class ChromaStore(VectorStore):
         distances: list[float] = []
 
         for col_name in collections_to_search:
-            col = self._collections.get(col_name)
+            col = self._open_collection(col_name)
             if col is None:
                 continue
             col_q = col
@@ -234,24 +268,19 @@ class ChromaStore(VectorStore):
                 return []
             return [self._collection_name(vault, shelf)]
 
-        # The cache also holds collections opened one at a time (e.g. by
-        # add()), so a non-empty cache is not a complete one. Always list:
-        # another process may have created collections too.
-        self._load_all_collections()
+        # Names must come from ChromaDB, not from the cache: the cache is bounded
+        # and also only holds collections this process has touched, so reading it
+        # here would hide collections written by another process or evicted from
+        # the cache.
+        try:
+            names = [col.name for col in self._lazy_client().list_collections()]
+        except Exception:  # best-effort: fall back to whatever is cached  # noqa: BLE001
+            logger.debug("Failed to list collections from ChromaDB")
+            names = list(self._collections.keys())
         if vault:
             prefix = f"v{len(vault):03d}_{vault}_s"
-            return [n for n in self._collections if n.startswith(prefix)]
-        return list(self._collections.keys())
-
-    def _load_all_collections(self):
-        """Load all collections from ChromaDB into the in-memory cache."""
-        try:
-            client = self._lazy_client()
-            for col in client.list_collections():
-                if col.name not in self._collections:
-                    self._collections[col.name] = col
-        except Exception:  # best-effort: collection listing failure — search will lazy-load  # noqa: BLE001
-            logger.debug("Failed to load collections from ChromaDB")
+            return [n for n in names if n.startswith(prefix)]
+        return names
 
     def get_collections(self) -> list[dict[str, str]]:
         """List all collections (vault_shelf combos) with counts."""
@@ -278,7 +307,7 @@ class ChromaStore(VectorStore):
         """Count memories."""
         total = 0
         for col_name in self._resolve_collections(vault, shelf):
-            col = self._collections.get(col_name)
+            col = self._open_collection(col_name)
             if col:
                 total += col.count()
         return total
@@ -371,7 +400,10 @@ class ChromaStore(VectorStore):
                 pass
             if self._migrate_single_collection(client, col, new_name, vault, shelf, count):
                 self._try_delete_old_collection(client, name)
-                self._collections[new_name] = self._collections.pop(name, None) or client.get_collection(new_name)
+                self._cache_collection(
+                    new_name,
+                    self._collections.pop(name, None) or client.get_collection(new_name),
+                )
                 migrated += 1
             else:
                 skipped += 1
