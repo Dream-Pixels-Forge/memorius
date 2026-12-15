@@ -168,6 +168,8 @@ The full docs live on the site — each concern on its own page:
 | [Agent Compatibility](https://dream-pixels-forge.github.io/memorius/agents.html) | Which agents, detection priority, how to plug in your own |
 | [Memory Engine](https://dream-pixels-forge.github.io/memorius/consolidation.html) | Decay, consolidation, pruning, fact-checking, reranking, doctor, repair |
 
+**Roadmap:** [`ROADMAP.md`](ROADMAP.md) — memory integrity (provenance, conflict visibility, supersession) and an honest list of what is not shipped yet.
+
 ---
 
 ## License & support
