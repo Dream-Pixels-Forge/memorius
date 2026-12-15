@@ -803,9 +803,21 @@ def cmd_ls(engine, args, config):
 
 def cmd_serve(engine, args, config):
     """Start the MCP server (stdio)."""
+    import faulthandler
+    import signal
+
     from memorius.mcp_server import McpServer
+
     server = McpServer(engine)
+    # A wedged server is otherwise undiagnosable: `kill -USR1 <pid>` now prints
+    # every thread's stack, so the next hang can be attributed instead of
+    # guessed at.
+    try:
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+    except (AttributeError, ValueError):  # Windows has no SIGUSR1; non-main thread
+        pass
     print("memorius MCP server starting (stdio)...", file=sys.stderr)
+    print("send SIGUSR1 to dump thread stacks", file=sys.stderr)
     server.run()
 
 
