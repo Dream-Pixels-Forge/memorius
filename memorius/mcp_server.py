@@ -701,6 +701,7 @@ class McpServer:
         try:
             expand_graph = _bool_arg(args, "expand_graph", False)
             rerank = _bool_arg(args, "rerank", False)
+            redact = _bool_arg(args, "redact_evidence", False)
         except ValueError as e:
             return {"error": str(e)}
         tags_in = args.get("tags")
@@ -718,7 +719,6 @@ class McpServer:
             rerank=rerank,
         )
         # Exclude vector from response — it's large and not useful to callers
-        redact = bool(args.get("redact_evidence", False))
         return {
             "query": query,
             "count": len(results),
@@ -919,12 +919,13 @@ class McpServer:
             return {"error": "memory_id is required"}
         try:
             memory_id = _validate_memory_id(memory_id)
+            redact = _bool_arg(args, "redact_evidence", False)
         except ValueError as e:
             return {"error": str(e)}
         mem = self._engine.get_memory(memory_id)
         if mem is None:
             return {"error": "Memory not found", "memory_id": memory_id}
-        d = mem.to_dict(redact_evidence=bool(args.get("redact_evidence", False)))
+        d = mem.to_dict(redact_evidence=redact)
         d.pop("vector", None)
         return d
 

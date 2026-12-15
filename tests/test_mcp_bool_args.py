@@ -96,3 +96,30 @@ def test_search_rejects_string_booleans(key):
         "error": f"{key} must be true or false"
     }
     server._engine.search.assert_not_called()
+
+
+def test_search_rejects_string_redact_evidence():
+    server = _server()
+    result = server.tool_memorius_search({"query": "q", "redact_evidence": "false"})
+    assert result == {"error": "redact_evidence must be true or false"}
+    server._engine.search.assert_not_called()
+
+
+def test_get_rejects_string_redact_evidence():
+    server = _server()
+    result = server.tool_memorius_get(
+        {"memory_id": "00000000-0000-0000-0000-000000000000", "redact_evidence": "true"}
+    )
+    assert result == {"error": "redact_evidence must be true or false"}
+    server._engine.get_memory.assert_not_called()
+
+
+def test_get_passes_real_redact_evidence():
+    server = _server()
+    mem = server._engine.get_memory.return_value
+    mem.to_dict.return_value = {"id": "x", "vector": [0.1]}
+    out = server.tool_memorius_get(
+        {"memory_id": "00000000-0000-0000-0000-000000000000", "redact_evidence": True}
+    )
+    mem.to_dict.assert_called_once_with(redact_evidence=True)
+    assert out == {"id": "x"}
