@@ -113,6 +113,7 @@ def test_memory_finished_while_repair_runs_is_not_deleted(engine, monkeypatch):
 
 def test_reindex_restores_metadata_in_both_stores(engine):
     fact = engine.store("fact", vault="a", metadata={"k": "v", "n": 1})
+    stored_metadata = engine.get_memory(fact.id).metadata
     (mined,) = engine.mine("mined", vault="a")
     for vector, mem in (
         (engine._vector_semantic, fact), (engine._vector_episodic, mined),
@@ -124,7 +125,10 @@ def test_reindex_restores_metadata_in_both_stores(engine):
     assert (report["missing_found"], report["missing_reindexed"]) == (2, 2)
     assert report["in_sync"] is True
     restored = engine.get_memory(fact.id)
-    assert (restored.content, restored.metadata) == ("fact", {"k": "v", "n": 1})
+    assert restored.content == "fact"
+    # Every stored field comes back unchanged, provenance included.
+    assert restored.metadata == stored_metadata
+    assert {"k": "v", "n": 1}.items() <= restored.metadata.items()
     assert restored.created_at == fact.created_at
     assert engine.get_memory(mined.id).content == "mined"
 
