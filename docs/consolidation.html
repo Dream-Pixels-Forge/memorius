@@ -151,15 +151,16 @@ memorius factcheck "..." --web                        # cross-check a claim</cod
 
       <section class="docs-section" id="repair">
         <h2><code>memorius repair</code> — fix vector/meta drift</h2>
-        <p class="sub"><em>New in v0.8.6.</em> Reconciles the Chroma vector store with the authoritative <code>memory_meta</code> table. Remove orphaned vectors, optionally re-embed missing ones.</p>
+        <p class="sub"><em>New in v0.8.6.</em> Compares both vector stores with their <code>memory_meta</code> tables. By default it only reports drift; changes are opt-in. Orphaned vectors may be valid memories from very old versions, so review them, stop everything else using Memorius and back up the storage directory before removing any. Records whose own vault or shelf doesn’t match where they are stored (conflicts) may belong to another vault. They are never deleted, and are only listed when no <code>--vault</code> is given. On sqlite-vec, <code>--reindex</code> logs a warning instead of replacing a row stored under another vault or shelf.</p>
 <pre><code>memorius repair --dry-run          # preview what would change
-memorius repair                    # remove orphaned vectors
-memorius repair --reindex          # also re-embed metadata rows missing a vector
+memorius repair                    # report drift
+memorius repair --reindex          # re-embed rows missing a vector (stop other writers first)
+memorius repair --remove-orphans   # permanently delete vectors with no metadata row
 memorius repair --vault main       # scope to a single vault
 memorius repair --json             # machine-readable report</code></pre>
         <div class="callout">
           <div class="co-title">Report fields</div>
-          <code>meta_count</code>, <code>vector_count</code>, <code>orphans_found</code>, <code>orphans_removed</code>, <code>missing_found</code>, <code>missing_reindexed</code>, <code>in_sync</code>, <code>dry_run</code>. When <code>doctor</code> detects drift, it now points you here.
+          <code>meta_count</code>, <code>vector_count</code>, <code>orphans_found</code>, <code>orphans_removed</code>, <code>conflicts_found</code>, <code>missing_found</code>, <code>missing_reindexed</code>, <code>in_sync</code>, <code>dry_run</code>. When <code>doctor</code> detects drift, it now points you here.
         </div>
       </section>
 

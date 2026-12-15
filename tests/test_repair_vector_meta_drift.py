@@ -11,7 +11,7 @@ drift from the authoritative ``memory_meta`` table:
   re-embedding ``content``.
 
 ``VaultEngine.repair()`` reconciles the two:
-- always detects orphaned vectors; removes them unless ``dry_run``;
+- always reports orphaned vectors; removes them only with ``remove_orphans``;
 - when ``reindex`` is set, re-embeds metadata rows missing a vector;
 - returns a structured report.
 """
@@ -86,7 +86,7 @@ def test_repair_removes_orphaned_vectors(engine):
 
     assert any(i == "orphan-uuid-1" for i in _vector_ids(engine))
 
-    report = engine.repair()
+    report = engine.repair(remove_orphans=True)
 
     assert report["orphans_found"] >= 1
     assert report["orphans_removed"] >= 1
@@ -171,7 +171,8 @@ def test_mcp_repair_tool_dispatches(monkeypatch):
 
     result = server.tool_memorius_repair({"dry_run": True, "reindex": True})
 
-    engine.repair.assert_called_once_with(dry_run=True, reindex=True, vault=None)
+    engine.repair.assert_called_once_with(
+        dry_run=True, reindex=True, vault=None, remove_orphans=False)
     assert result["in_sync"] is True
     assert result["orphans_removed"] == 3
 
