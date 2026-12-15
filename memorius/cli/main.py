@@ -319,6 +319,8 @@ def _main():
                           help="Re-embed content for metadata rows whose vector is missing")
     repair_p.add_argument("--dry-run", action="store_true",
                           help="Preview changes without touching the vector store")
+    repair_p.add_argument("--backfill-provenance", action="store_true",
+                          help="Stamp method=legacy on records without provenance (opt-in; idempotent)")
     repair_p.add_argument("--json", dest="output_json", action="store_true",
                          help="Output as JSON")
 
@@ -1569,6 +1571,24 @@ def cmd_doctor(engine, args, config):
 
 def cmd_repair(engine, args, config):
     """Reconcile the vector store with the metadata store."""
+    if getattr(args, "backfill_provenance", False):
+        result = engine.backfill_provenance(
+            vault=args.vault,
+            dry_run=args.dry_run,
+        )
+        if getattr(args, "output_json", False):
+            import json as _json
+            print(_json.dumps(result, indent=2))
+            return
+        print(f"  records:           {result['total']}")
+        print(f"  missing:           {result['missing']}")
+        print(f"  backfilled:        {result['backfilled']}")
+        print(f"  coverage before:   {result['coverage_before']}%")
+        print(f"  coverage after:    {result['coverage_after']}%")
+        if result["dry_run"]:
+            print("\nDry run — no changes were made. Re-run without --dry-run to apply.")
+        return
+
     result = engine.repair(
         vault=args.vault,
         reindex=args.reindex,
